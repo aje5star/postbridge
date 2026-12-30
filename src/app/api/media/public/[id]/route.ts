@@ -13,9 +13,9 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
   if (!verifyMediaSignature(id, exp, sig)) {
     return NextResponse.json({ error: "Invalid or expired media link." }, { status: 403 });
   }
-  const media = getActiveMediaById(id);
+  const media = await getActiveMediaById(id);
   if (!media) return NextResponse.json({ error: "Media not found." }, { status: 404 });
-  const buffer = readMediaFile(media.storage_path);
+  const buffer = await readMediaFile(media.storage_path);
   if (!buffer) return NextResponse.json({ error: "Media not found." }, { status: 404 });
   return new NextResponse(new Uint8Array(buffer), {
     status: 200,

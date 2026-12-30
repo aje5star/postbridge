@@ -9,14 +9,14 @@ import { logAudit } from "@/lib/audit";
 
 export const GET = route(async () => {
   const auth = await requireApiAuth();
-  const items = all<MediaRecord & { post_title?: string | null }>(
+  const items = await all<MediaRecord & { post_title?: string | null }>(
     `SELECT m.id, m.workspace_id, m.post_id, m.uploaded_by, m.file_name, m.mime_type, m.kind, m.size_bytes, m.storage_path, m.created_at, m.deleted_at,
             p.title AS post_title
        FROM media_assets m LEFT JOIN posts p ON p.id = m.post_id
       WHERE m.workspace_id = ? AND m.deleted_at IS NULL ORDER BY m.created_at DESC LIMIT 200`,
     [auth.workspace.id]
   );
-  const usage = getWorkspaceUsage(auth.workspace.id);
+  const usage = await getWorkspaceUsage(auth.workspace.id);
   return ok({
     media: items.map((m) => ({
       id: m.id,
@@ -50,13 +50,13 @@ export const POST = route(async (req: NextRequest) => {
   if (!(file instanceof File)) throw new HttpError("Choose a file to upload.", 400, "no_file");
 
   const stored = await storeUploadedMedia({ workspaceId: auth.workspace.id, userId: auth.user.id, file, planKey: auth.workspace.plan });
-  run(`INSERT INTO usage_events (id, workspace_id, user_id, event_type, quantity, metadata) VALUES (?, ?, ?, 'media_upload', 1, ?)`, [
+  await run(`INSERT INTO usage_events (id, workspace_id, user_id, event_type, quantity, metadata) VALUES (?, ?, ?, 'media_upload', 1, ?)`, [
     newId("use"),
     auth.workspace.id,
     auth.user.id,
     JSON.stringify({ mediaId: stored.id, bytes: stored.sizeBytes, mime: stored.mimeType }),
   ]);
-  logAudit({ workspaceId: auth.workspace.id, userId: auth.user.id, action: "media.uploaded", entityType: "media_asset", entityId: stored.id, metadata: { mime: stored.mimeType, bytes: stored.sizeBytes }, ip: requestIp(req) });
+  await logAudit({ workspaceId: auth.workspace.id, userId: auth.user.id, action: "media.uploaded", entityType: "media_asset", entityId: stored.id, metadata: { mime: stored.mimeType, bytes: stored.sizeBytes }, ip: requestIp(req) });
 
   return ok(
     {

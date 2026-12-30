@@ -61,16 +61,27 @@ Register the callback URL shown in **Dashboard → Social Accounts** (also liste
 ### Stripe billing (optional)
 `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_PRO_MONTHLY`, `STRIPE_PRICE_PRO_YEARLY`. Webhook endpoint: `<APP_URL>/api/billing/webhook`. Without Stripe the billing page shows checkout as unavailable; admins can still change a workspace plan from the admin console.
 
+## Hosting on Freebuff Sites (Cloudflare Workers)
+
+The app deploys to Freebuff Sites as a Next.js 16.4.1 Worker (OpenNext). Production runs on Cloudflare:
+
+- **Database**: D1 binding `DB` (tables are created on the first request). All data access is async (`src/lib/db.ts`).
+- **Media files**: R2 bucket binding `FILES` (`media/<workspace>/<id>.<ext>`).
+- **Secrets / vars**: `AUTH_SECRET`, `TOKEN_ENCRYPTION_KEY`, `CRON_SECRET`, `APP_URL` (set in Sites → Secrets).
+- **Publishing**: publish-now and retry run right after the response (`ctx.waitUntil`). Scheduled posts need a scheduler that calls `POST <APP_URL>/api/cron/process` with `Authorization: Bearer $CRON_SECRET` (for example a 1-minute cron job). Workers cannot run the long-lived `npm run worker` loop; that script now calls the same cron endpoint and is for local or self-hosted servers.
+
+When no Cloudflare bindings exist (plain Node: `next dev`, `next start`, scripts, `npm test`), `src/lib/db.ts` falls back to local SQLite `data/postbridge.db` and `src/lib/media.ts` falls back to `data/media/`, so local development and the acceptance tests work without Wrangler.
+
 ## Architecture
 
-- **Framework**: Next.js 15.5 (App Router, React 19, TypeScript) + Tailwind CSS v4. Fonts: Inter + Sora.
-- **Database**: SQLite through Node's built-in `node:sqlite` (WAL mode, foreign keys on). Schema in `src/lib/schema.ts`, defaults/seed in `src/lib/defaults.ts`. Every query is scoped by `workspace_id` at the data layer (no database RLS).
+- **Framework**: Next.js 16.4.1 (App Router, React 19, TypeScript) + Tailwind CSS v4. Fonts: Inter + Sora. Deployed with `@opennextjs/cloudflare` (config in `open-next.config.ts`).
+- **Database**: Cloudflare D1 in production, local SQLite (`node:sqlite`) as the Node fallback. Schema in `src/lib/schema.ts`, defaults/seed in `src/lib/defaults.ts`. Every query is scoped by `workspace_id` at the data layer (no database RLS).
 - **Auth**: email + password (scrypt), email verification, password reset, server-side sessions (`sessions` table, signed HTTP-only cookie), optional admin flag. `src/lib/auth.ts`.
 - **Security**: CSRF/origin check on state-changing requests, in-memory rate limiting per route/IP, zod validation on every input, upload sniffing (magic bytes + size/type limits), AES-256-GCM token encryption, audit log, admin checks server-side on every admin API route.
 - **Social accounts**: 12 adapters in `src/lib/publishers/` (OAuth or credential login, token refresh, publish, validate). Catalog in `src/lib/platforms.ts` drives the composer limits, the platforms page and the admin readiness view.
 - **Publishing**: `posts` → `post_destinations` (one per account, independent text/media) → `publishing_jobs` (one per destination, idempotency key, attempts, run time) → `publishing_attempts` (one row per try). `src/lib/publishing/engine.ts` claims due jobs, refreshes tokens, calls the adapter, retries with backoff, and marks a destination `published` **only** when the platform returns a real post ID. Otherwise it is `failed` with the platform message.
-- **Worker**: `scripts/worker.ts` calls the same engine every 5 s. For serverless hosting use a cron that calls `POST /api/cron/process` with `Authorization: Bearer $CRON_SECRET`. No browser timers are used anywhere.
-- **Media**: stored under `data/media/<workspace>/`; served to the owner through an authenticated route, or to platforms through an HMAC-signed public URL.
+- **Worker**: the queue is processed by `POST /api/cron/process` with `Authorization: Bearer $CRON_SECRET`; `scripts/worker.ts` (`npm run worker`) calls that endpoint every 5 s for local or self-hosted servers. Workers cannot run loops, so scheduled posts on Sites need an external scheduler (cron job) that calls the endpoint. No browser timers are used anywhere.
+- **Media**: workspace-scoped keys in R2 on Workers (`data/media/<workspace>/` on local Node); served to the owner through an authenticated route, or to platforms through an HMAC-signed public URL.
 - **Plan limits**: stored in `platform_settings` and editable in **Admin → Plan limits**, no code change needed. Free: 1 workspace, 3 profiles, 20 publishing actions/month, 4 media per post, 25 MB per file. Pro: 5 workspaces, 10 profiles, 300 actions/month, AI 100/month, 10 media per post, 200 MB per file.
 
 Key paths: `src/app/(marketing)` public pages · `src/app/(auth)` auth pages · `src/app/(dashboard)` dashboard · `src/app/admin` admin console · `src/app/api/*` JSON API · `src/components/*` UI.
@@ -123,8 +134,9 @@ This uses the normal API and worker path against `LIVE_BASE_URL` (default `http:
 
 ### Known issues and limits
 - **Supabase was not provisioned**: no Supabase project is reachable from the linked Supabase accounts yet. The app therefore uses SQLite + local media storage with data-layer workspace scoping. When a project exists, the schema in `src/lib/schema.ts` maps 1:1 to Postgres tables and RLS policies can be added.
-- Single-instance assumptions: rate limiting is in memory, media is on local disk, and the worker must not run in the same SQLite file from many machines. Use one web instance + one worker, or move to Postgres + object storage before horizontal scaling.
-- SQLite runs in WAL mode on one process host; fine for Phase 1 traffic, not for multi-region.
+- Rate limiting is in memory per Worker isolate (best effort, not a global limit).
+- Scheduled publishing on Sites needs an external scheduler calling `/api/cron/process`; without it, only publish-now and retry run automatically (via `ctx.waitUntil`).
+- Local Node mode (the SQLite fallback) is single-process only and is meant for development and tests, not multi-instance hosting.
 - Email change is not available in Phase 1 (shown in Settings).
 - Teams/workspace members UI is not built; each workspace has one owner.
 - For Facebook/Instagram, the first Page returned by the API is used; there is no Page picker yet.

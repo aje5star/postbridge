@@ -1,4 +1,5 @@
-import { all, get, run, nowIso, parseJson, transaction } from "../db";
+import { getCloudflareContext } from "@opennextjs/cloudflare";
+import { all, get, run, nowIso, parseJson } from "../db";
 import { decryptToken, encryptToken, newId } from "../crypto";
 import { getAdapter } from "../publishers/registry";
 import { PlatformError, type ConnectedAccount, type MediaInput, type PostContent } from "../publishers/types";
@@ -20,6 +21,23 @@ type SocialAccountRow = {
   metadata: string;
 };
 
+/**
+ * Runs a promise after the HTTP response. On Workers it is registered with ctx.waitUntil
+ * (so it is not killed when the response finishes); on Node it simply runs in the background.
+ */
+export function runInBackground(promise: Promise<unknown>) {
+  const task = promise.catch((e) => console.error("[worker] background run failed", e));
+  try {
+    const ctx = getCloudflareContext() as unknown as { ctx?: { waitUntil(p: Promise<unknown>): void } } | null;
+    if (ctx?.ctx && typeof ctx.ctx.waitUntil === "function") {
+      ctx.ctx.waitUntil(task);
+      return;
+    }
+  } catch {
+    /* plain Node: the promise keeps running in the background */
+  }
+}
+
 export function toConnectedAccount(row: SocialAccountRow): ConnectedAccount {
   if (!isPlatformId(row.platform)) throw new PlatformError(`Unsupported platform: ${row.platform}`, { code: "unsupported_platform" });
   return {
@@ -36,13 +54,13 @@ export function toConnectedAccount(row: SocialAccountRow): ConnectedAccount {
   };
 }
 
-export function loadSocialAccount(accountId: string): SocialAccountRow | undefined {
+export async function loadSocialAccount(accountId: string): Promise<SocialAccountRow | undefined> {
   return get<SocialAccountRow>(`SELECT * FROM social_accounts WHERE id = ?`, [accountId]);
 }
 
-function notify(userId: string | null, workspaceId: string, type: string, title: string, body: string, link?: string) {
+async function notify(userId: string | null, workspaceId: string, type: string, title: string, body: string, link?: string) {
   if (!userId) return;
-  run(
+  await run(
     `INSERT INTO notifications (id, user_id, workspace_id, type, title, body, link) VALUES (?, ?, ?, ?, ?, ?, ?)`,
     [newId("ntf"), userId, workspaceId, type, title, body, link ?? null]
   );
@@ -56,7 +74,7 @@ export async function ensureFreshToken(adapter: PublisherAdapter, account: Conne
   try {
     const refreshed = await adapter.refreshToken(account);
     if (!refreshed) return account;
-    run(
+    await run(
       `UPDATE social_accounts SET access_token_enc = ?, refresh_token_enc = ?, token_expires_at = ?, last_refreshed_at = ?, updated_at = ?
         WHERE id = ?`,
       [
@@ -75,7 +93,7 @@ export async function ensureFreshToken(adapter: PublisherAdapter, account: Conne
       tokenExpiresAt: refreshed.expiresAt ?? null,
     };
   } catch (e: any) {
-    run(`UPDATE social_accounts SET status = 'needs_reauth', status_error = ?, updated_at = ? WHERE id = ?`, [
+    await run(`UPDATE social_accounts SET status = 'needs_reauth', status_error = ?, updated_at = ? WHERE id = ?`, [
       `Token refresh failed: ${e?.message ?? "unknown error"}`.slice(0, 500),
       nowIso(),
       account.id,
@@ -91,17 +109,17 @@ export function jobIdempotencyKey(destinationId: string): string {
   return `job_${destinationId}`;
 }
 
-export function upsertJobForDestination(params: {
+export async function upsertJobForDestination(params: {
   workspaceId: string;
   postId: string;
   destinationId: string;
   runAt: string;
   status: "scheduled" | "queued";
 }) {
-  const existing = get<{ id: string; status: string }>(`SELECT id, status FROM publishing_jobs WHERE destination_id = ?`, [params.destinationId]);
+  const existing = await get<{ id: string; status: string }>(`SELECT id, status FROM publishing_jobs WHERE destination_id = ?`, [params.destinationId]);
   if (existing) {
     if (existing.status === "completed") return; // never re-run a completed destination
-    run(`UPDATE publishing_jobs SET status = ?, run_at = ?, updated_at = ?, last_error = NULL, completed_at = NULL WHERE id = ? AND status <> 'processing'`, [
+    await run(`UPDATE publishing_jobs SET status = ?, run_at = ?, updated_at = ?, last_error = NULL, completed_at = NULL WHERE id = ? AND status <> 'processing'`, [
       params.status,
       params.runAt,
       nowIso(),
@@ -109,7 +127,7 @@ export function upsertJobForDestination(params: {
     ]);
     return;
   }
-  run(
+  await run(
     `INSERT INTO publishing_jobs (id, workspace_id, post_id, destination_id, status, run_at, idempotency_key)
      VALUES (?, ?, ?, ?, ?, ?, ?)`,
     [newId("job"), params.workspaceId, params.postId, params.destinationId, params.status, params.runAt, jobIdempotencyKey(params.destinationId)]
@@ -136,13 +154,18 @@ function backoffMs(attempt: number): number {
   return Math.min(15 * 60 * 1000, 60_000 * Math.pow(2, Math.max(0, attempt - 1)));
 }
 
+function defaultWorkerId(): string {
+  const pid = typeof process !== "undefined" && typeof process.pid === "number" ? `-${process.pid}` : "";
+  return `worker${pid}-${newId("w")}`;
+}
+
 export async function processDueJobs(opts: { limit?: number; workerId?: string } = {}): Promise<ProcessSummary> {
-  const workerId = opts.workerId ?? `worker-${process.pid}`;
+  const workerId = opts.workerId ?? defaultWorkerId();
   const limit = opts.limit ?? 10;
   const summary: ProcessSummary = { processed: 0, published: 0, failed: 0, retried: 0, skipped: 0 };
   const now = nowIso();
 
-  const due = all<JobRow>(
+  const due = await all<JobRow>(
     `SELECT id, workspace_id, post_id, destination_id, status, run_at, attempts, max_attempts
        FROM publishing_jobs
       WHERE status IN ('scheduled','queued') AND run_at <= ?
@@ -152,18 +175,28 @@ export async function processDueJobs(opts: { limit?: number; workerId?: string }
 
   for (const job of due) {
     // Atomic claim: only one worker can take a job.
-    const claim = run(
+    const claim = await run(
       `UPDATE publishing_jobs SET status = 'processing', locked_at = ?, locked_by = ?, attempts = attempts + 1, updated_at = ?
         WHERE id = ? AND status IN ('scheduled','queued')`,
       [nowIso(), workerId, nowIso(), job.id]
     );
     if (claim.changes !== 1) continue;
     summary.processed++;
-    const result = await processJob(job, workerId);
-    if (result === "published") summary.published++;
-    else if (result === "failed") summary.failed++;
-    else if (result === "retried") summary.retried++;
-    else summary.skipped++;
+    try {
+      const result = await processJob(job, workerId);
+      if (result === "published") summary.published++;
+      else if (result === "failed") summary.failed++;
+      else if (result === "retried") summary.retried++;
+      else summary.skipped++;
+    } catch (e) {
+      console.error("[worker] job crashed", job.id, e);
+      summary.failed++;
+      await run(`UPDATE publishing_jobs SET status = 'failed', locked_at = NULL, locked_by = NULL, last_error = ?, updated_at = ? WHERE id = ?`, [
+        String((e as any)?.message ?? e).slice(0, 1000),
+        nowIso(),
+        job.id,
+      ]).catch(() => undefined);
+    }
   }
   return summary;
 }
@@ -192,69 +225,70 @@ type PostRow = {
 };
 
 async function processJob(job: JobRow, workerId: string): Promise<"published" | "failed" | "retried" | "skipped"> {
+  void workerId;
   const startedAt = nowIso();
-  const destination = get<DestinationRow>(`SELECT * FROM post_destinations WHERE id = ?`, [job.destination_id]);
-  const post = get<PostRow>(`SELECT * FROM posts WHERE id = ?`, [job.post_id]);
+  const destination = await get<DestinationRow>(`SELECT * FROM post_destinations WHERE id = ?`, [job.destination_id]);
+  const post = await get<PostRow>(`SELECT * FROM posts WHERE id = ?`, [job.post_id]);
 
-  const finishJob = (status: "completed" | "failed" | "queued" | "cancelled", fields: { lastError?: string | null; runAt?: string; completed?: boolean } = {}) => {
-    run(
+  const finishJob = async (status: "completed" | "failed" | "queued" | "cancelled", fields: { lastError?: string | null; runAt?: string; completed?: boolean } = {}) => {
+    await run(
       `UPDATE publishing_jobs SET status = ?, locked_at = NULL, locked_by = NULL, last_error = ?, updated_at = ?, completed_at = ?, run_at = COALESCE(?, run_at) WHERE id = ?`,
       [status, fields.lastError ?? null, nowIso(), fields.completed ? nowIso() : null, fields.runAt ?? null, job.id]
     );
   };
 
   if (!destination || !post) {
-    finishJob("failed", { lastError: "Destination or post no longer exists." });
+    await finishJob("failed", { lastError: "Destination or post no longer exists." });
     return "failed";
   }
 
   // Duplicate prevention: a destination that already published is never processed again.
   if (destination.status === "published" || destination.external_post_id) {
-    finishJob("completed", { completed: true });
+    await finishJob("completed", { completed: true });
     return "skipped";
   }
   if (destination.status === "cancelled") {
-    finishJob("cancelled", { lastError: "Cancelled by the user." });
+    await finishJob("cancelled", { lastError: "Cancelled by the user." });
     return "skipped";
   }
 
   const attemptNumber = job.attempts; // already incremented at claim time
   const attemptId = newId("att");
-  run(
+  await run(
     `INSERT INTO publishing_attempts (id, job_id, workspace_id, destination_id, attempt_number, status, started_at)
      VALUES (?, ?, ?, ?, ?, 'started', ?)`,
     [attemptId, job.id, job.workspace_id, destination.id, attemptNumber, startedAt]
   );
-  run(`UPDATE post_destinations SET status = 'processing', updated_at = ? WHERE id = ?`, [nowIso(), destination.id]);
-  run(`UPDATE posts SET status = 'publishing', updated_at = ? WHERE id = ?`, [nowIso(), post.id]);
+  await run(`UPDATE post_destinations SET status = 'processing', updated_at = ? WHERE id = ?`, [nowIso(), destination.id]);
+  await run(`UPDATE posts SET status = 'publishing', updated_at = ? WHERE id = ?`, [nowIso(), post.id]);
 
-  const attemptFailed = (message: string, retryable: boolean, code?: string): "failed" | "retried" => {
+  const attemptFailed = async (message: string, retryable: boolean, code?: string): Promise<"failed" | "retried"> => {
     const finished = nowIso();
     const duration = new Date(finished).getTime() - new Date(startedAt).getTime();
-    run(
+    await run(
       `UPDATE publishing_attempts SET status = 'failed', error_message = ?, provider_response = ?, finished_at = ?, duration_ms = ? WHERE id = ?`,
       [message.slice(0, 1000), code ? JSON.stringify({ code }) : null, finished, duration, attemptId]
     );
     const canRetry = retryable && attemptNumber < job.max_attempts;
     if (canRetry) {
       const nextRun = new Date(Date.now() + backoffMs(attemptNumber)).toISOString();
-      run(`UPDATE post_destinations SET status = 'scheduled', error_message = ?, error_code = ?, updated_at = ? WHERE id = ?`, [
+      await run(`UPDATE post_destinations SET status = 'scheduled', error_message = ?, error_code = ?, updated_at = ? WHERE id = ?`, [
         message.slice(0, 1000),
         code ?? null,
         finished,
         destination.id,
       ]);
-      finishJob("queued", { lastError: message.slice(0, 1000), runAt: nextRun });
-      refreshPostStatus(post.id, post.workspace_id, post.author_id);
+      await finishJob("queued", { lastError: message.slice(0, 1000), runAt: nextRun });
+      await refreshPostStatus(post.id, post.workspace_id, post.author_id);
       return "retried";
     }
-    run(
+    await run(
       `UPDATE post_destinations SET status = 'failed', error_message = ?, error_code = ?, published_at = NULL, updated_at = ? WHERE id = ?`,
       [message.slice(0, 1000), code ?? null, finished, destination.id]
     );
-    finishJob("failed", { lastError: message.slice(0, 1000) });
-    notify(post.author_id, post.workspace_id, "publish_failed", "Publishing failed", message.slice(0, 300), "/dashboard/failed");
-    refreshPostStatus(post.id, post.workspace_id, post.author_id);
+    await finishJob("failed", { lastError: message.slice(0, 1000) });
+    await notify(post.author_id, post.workspace_id, "publish_failed", "Publishing failed", message.slice(0, 300), "/dashboard/failed");
+    await refreshPostStatus(post.id, post.workspace_id, post.author_id);
     return "failed";
   };
 
@@ -272,7 +306,7 @@ async function processJob(job: JobRow, workerId: string): Promise<"published" | 
   if (!destination.social_account_id) {
     return attemptFailed("The social account for this destination was disconnected. Edit the post and choose an account.", false, "account_missing");
   }
-  const accountRow = loadSocialAccount(destination.social_account_id);
+  const accountRow = await loadSocialAccount(destination.social_account_id);
   if (!accountRow || accountRow.workspace_id !== job.workspace_id) {
     return attemptFailed("The social account is no longer available in this workspace.", false, "account_missing");
   }
@@ -288,14 +322,14 @@ async function processJob(job: JobRow, workerId: string): Promise<"published" | 
   }
 
   // Load media attached to the post (only media owned by the same workspace).
-  const mediaRows = all<{ id: string; mime_type: string; kind: "image" | "video"; file_name: string; size_bytes: number; storage_path: string }>(
+  const mediaRows = await all<{ id: string; mime_type: string; kind: "image" | "video"; file_name: string; size_bytes: number; storage_path: string }>(
     `SELECT id, mime_type, kind, file_name, size_bytes, storage_path FROM media_assets
       WHERE post_id = ? AND workspace_id = ? AND deleted_at IS NULL ORDER BY created_at ASC`,
     [post.id, post.workspace_id]
   );
   const media: (MediaInput & { mediaId: string })[] = [];
   for (const m of mediaRows) {
-    const buffer = readMediaFile(m.storage_path);
+    const buffer = await readMediaFile(m.storage_path);
     if (!buffer) return attemptFailed(`Media file "${m.file_name}" is missing from storage. Re-upload it.`, false, "media_missing");
     media.push({ mediaId: m.id, fileName: m.file_name, mimeType: m.mime_type, kind: m.kind, buffer, sizeBytes: m.size_bytes });
   }
@@ -308,7 +342,7 @@ async function processJob(job: JobRow, workerId: string): Promise<"published" | 
   if (issues.length) return attemptFailed(issues.map((i) => i.message).join(" "), false, issues[0].code);
 
   // Record sanitized request summary (never tokens).
-  run(`UPDATE publishing_attempts SET provider_request = ? WHERE id = ?`, [
+  await run(`UPDATE publishing_attempts SET provider_request = ? WHERE id = ?`, [
     JSON.stringify({
       platform,
       accountId: account.id,
@@ -339,24 +373,22 @@ async function processJob(job: JobRow, workerId: string): Promise<"published" | 
       providerResponse: result.providerResponse ?? null,
     }).slice(0, 4000);
 
-    transaction(() => {
-      run(
-        `UPDATE post_destinations SET status = 'published', published_at = ?, external_post_id = ?, external_url = ?, error_message = NULL, error_code = NULL,
-                attempt_count = attempt_count + 1, updated_at = ? WHERE id = ? AND status <> 'published'`,
-        [confirmedAt, result.externalPostId, result.externalUrl ?? null, confirmedAt, destination.id]
-      );
-      run(
-        `UPDATE publishing_attempts SET status = 'succeeded', provider_response = ?, finished_at = ?, duration_ms = ? WHERE id = ?`,
-        [responseSummary, confirmedAt, duration, attemptId]
-      );
-      run(
-        `INSERT INTO usage_events (id, workspace_id, user_id, event_type, quantity, post_id, destination_id, metadata)
-         VALUES (?, ?, ?, 'publish', 1, ?, ?, ?)`,
-        [newId("use"), job.workspace_id, post.author_id, post.id, destination.id, JSON.stringify({ platform, accountId: account.id })]
-      );
-      finishJob("completed", { completed: true });
-    });
-    notify(
+    await run(
+      `UPDATE post_destinations SET status = 'published', published_at = ?, external_post_id = ?, external_url = ?, error_message = NULL, error_code = NULL,
+              attempt_count = attempt_count + 1, updated_at = ? WHERE id = ? AND status <> 'published'`,
+      [confirmedAt, result.externalPostId, result.externalUrl ?? null, confirmedAt, destination.id]
+    );
+    await run(
+      `UPDATE publishing_attempts SET status = 'succeeded', provider_response = ?, finished_at = ?, duration_ms = ? WHERE id = ?`,
+      [responseSummary, confirmedAt, duration, attemptId]
+    );
+    await run(
+      `INSERT INTO usage_events (id, workspace_id, user_id, event_type, quantity, post_id, destination_id, metadata)
+       VALUES (?, ?, ?, 'publish', 1, ?, ?, ?)`,
+      [newId("use"), job.workspace_id, post.author_id, post.id, destination.id, JSON.stringify({ platform, accountId: account.id })]
+    );
+    await finishJob("completed", { completed: true });
+    await notify(
       post.author_id,
       job.workspace_id,
       "publish_succeeded",
@@ -364,7 +396,7 @@ async function processJob(job: JobRow, workerId: string): Promise<"published" | 
       `"${post.title || caption.slice(0, 60) || "Post"}" is now live.`,
       result.externalUrl ?? "/dashboard/published"
     );
-    refreshPostStatus(post.id, post.workspace_id, post.author_id);
+    await refreshPostStatus(post.id, post.workspace_id, post.author_id);
     return "published";
   } catch (e: any) {
     const isPlatform = e instanceof PlatformError;
@@ -376,8 +408,9 @@ async function processJob(job: JobRow, workerId: string): Promise<"published" | 
 }
 
 /** Recomputes the parent post status from its destinations. */
-export function refreshPostStatus(postId: string, workspaceId: string, authorId: string | null) {
-  const dests = all<{ status: string }>(`SELECT status FROM post_destinations WHERE post_id = ? AND workspace_id = ?`, [postId, workspaceId]);
+export async function refreshPostStatus(postId: string, workspaceId: string, authorId: string | null) {
+  void authorId;
+  const dests = await all<{ status: string }>(`SELECT status FROM post_destinations WHERE post_id = ? AND workspace_id = ?`, [postId, workspaceId]);
   if (dests.length === 0) return;
   const statuses = dests.map((d) => d.status);
   const allTerminal = statuses.every((s) => ["published", "failed", "cancelled"].includes(s));
@@ -395,8 +428,8 @@ export function refreshPostStatus(postId: string, workspaceId: string, authorId:
   }
   const publishedAt = next === "published" ? nowIso() : null;
   if (next === "published") {
-    run(`UPDATE posts SET status = ?, published_at = COALESCE(published_at, ?), updated_at = ? WHERE id = ? AND workspace_id = ?`, [next, publishedAt, nowIso(), postId, workspaceId]);
+    await run(`UPDATE posts SET status = ?, published_at = COALESCE(published_at, ?), updated_at = ? WHERE id = ? AND workspace_id = ?`, [next, publishedAt, nowIso(), postId, workspaceId]);
   } else {
-    run(`UPDATE posts SET status = ?, updated_at = ? WHERE id = ? AND workspace_id = ?`, [next, nowIso(), postId, workspaceId]);
+    await run(`UPDATE posts SET status = ?, updated_at = ? WHERE id = ? AND workspace_id = ?`, [next, nowIso(), postId, workspaceId]);
   }
 }

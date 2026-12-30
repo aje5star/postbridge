@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { all, get, mediaDir, run, nowIso } from "./db";
+import { all, filesBucket, get, mediaDir, run, nowIso } from "./db";
 import { newId } from "./crypto";
 import { MIME_TO_EXTENSION, ALLOWED_MEDIA_MIME_TYPES } from "./platforms";
 import { HttpError } from "./http";
@@ -52,6 +52,22 @@ export function sanitizeFileName(name: string): string {
   return (base || "file").slice(0, 120);
 }
 
+/* ------------------------------------------------------------------ */
+/* File storage: R2 bucket FILES on Workers, data/media/ on local Node */
+/* ------------------------------------------------------------------ */
+async function putMediaFile(storagePath: string, buffer: Buffer, contentType: string) {
+  const bucket = filesBucket();
+  if (bucket) {
+    await bucket.put(storagePath, buffer, { httpMetadata: { contentType } });
+    return;
+  }
+  const root = path.resolve(mediaDir());
+  const full = path.resolve(root, path.join(path.dirname(storagePath), path.basename(storagePath)));
+  if (!full.startsWith(root + path.sep)) throw new HttpError("Invalid media path.", 400, "invalid_path");
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, buffer, { mode: 0o600 });
+}
+
 export async function storeUploadedMedia(params: {
   workspaceId: string;
   userId: string;
@@ -59,7 +75,7 @@ export async function storeUploadedMedia(params: {
   planKey: "free" | "pro";
 }): Promise<StoredMedia> {
   const { workspaceId, userId, file, planKey } = params;
-  const plan = getPlan(planKey);
+  const plan = await getPlan(planKey);
   const hardMax = Math.max(plan.maxUploadMb, 1) * 1024 * 1024;
 
   if (!file || typeof file.arrayBuffer !== "function") {
@@ -85,13 +101,11 @@ export async function storeUploadedMedia(params: {
   const kind: "image" | "video" = sniffed.startsWith("image/") ? "image" : "video";
   const id = newId("med");
   const ext = MIME_TO_EXTENSION[sniffed];
-  const dir = path.join(mediaDir(), workspaceId);
-  fs.mkdirSync(dir, { recursive: true });
-  const storagePath = path.join(workspaceId, `${id}.${ext}`);
-  fs.writeFileSync(path.join(mediaDir(), storagePath), buffer, { mode: 0o600 });
+  const storagePath = `${workspaceId}/${id}.${ext}`;
+  await putMediaFile(storagePath, buffer, sniffed);
 
   const fileName = sanitizeFileName(file.name);
-  run(
+  await run(
     `INSERT INTO media_assets (id, workspace_id, uploaded_by, file_name, mime_type, kind, size_bytes, storage_path)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     [id, workspaceId, userId, fileName, sniffed, kind, file.size, storagePath]
@@ -100,7 +114,13 @@ export async function storeUploadedMedia(params: {
   return { id, workspaceId, fileName, mimeType: sniffed, kind, sizeBytes: file.size, storagePath };
 }
 
-export function readMediaFile(storagePath: string): Buffer | null {
+export async function readMediaFile(storagePath: string): Promise<Buffer | null> {
+  const bucket = filesBucket();
+  if (bucket) {
+    const object = await bucket.get(storagePath);
+    if (!object) return null;
+    return Buffer.from(await object.arrayBuffer());
+  }
   const root = path.resolve(mediaDir());
   const full = path.resolve(root, storagePath);
   if (!full.startsWith(root + path.sep)) return null;
@@ -108,7 +128,12 @@ export function readMediaFile(storagePath: string): Buffer | null {
   return fs.readFileSync(full);
 }
 
-export function deleteMediaFile(storagePath: string) {
+export async function deleteMediaFile(storagePath: string) {
+  const bucket = filesBucket();
+  if (bucket) {
+    await bucket.delete(storagePath);
+    return;
+  }
   const root = path.resolve(mediaDir());
   const full = path.resolve(root, storagePath);
   if (full.startsWith(root + path.sep) && fs.existsSync(full)) {
@@ -116,10 +141,30 @@ export function deleteMediaFile(storagePath: string) {
   }
 }
 
-export function getMediaForWorkspace(workspaceId: string, ids: string[]): MediaRecord[] {
+/** Removes every stored file of a workspace (used when an account or workspace is deleted). */
+export async function deleteWorkspaceMediaFiles(workspaceId: string) {
+  const bucket = filesBucket();
+  if (bucket) {
+    const list = await bucket.list({ prefix: `${workspaceId}/` });
+    const keys = list.objects.map((o) => o.key);
+    if (keys.length) await bucket.delete(keys);
+    return;
+  }
+  const root = path.resolve(mediaDir());
+  const dir = path.resolve(root, workspaceId);
+  if (dir.startsWith(root + path.sep)) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+export async function getMediaForWorkspace(workspaceId: string, ids: string[]): Promise<MediaRecord[]> {
   if (ids.length === 0) return [];
   const placeholders = ids.map(() => "?").join(",");
-  const rows = all<MediaRecord>(
+  const rows = await all<MediaRecord>(
     `SELECT * FROM media_assets WHERE workspace_id = ? AND deleted_at IS NULL AND id IN (${placeholders})`,
     [workspaceId, ...ids]
   );
@@ -128,8 +173,8 @@ export function getMediaForWorkspace(workspaceId: string, ids: string[]): MediaR
   return ids.map((id) => byId.get(id)).filter(Boolean) as MediaRecord[];
 }
 
-export function softDeleteMedia(workspaceId: string, mediaId: string): boolean {
-  const res = run(
+export async function softDeleteMedia(workspaceId: string, mediaId: string): Promise<boolean> {
+  const res = await run(
     `UPDATE media_assets SET deleted_at = ?, post_id = NULL WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL`,
     [nowIso(), mediaId, workspaceId]
   );
@@ -164,6 +209,6 @@ export function verifyMediaSignature(assetId: string, exp: number, sig: string):
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
-export function getActiveMediaById(assetId: string): MediaRecord | undefined {
+export async function getActiveMediaById(assetId: string): Promise<MediaRecord | undefined> {
   return get<MediaRecord>(`SELECT * FROM media_assets WHERE id = ? AND deleted_at IS NULL`, [assetId]);
 }

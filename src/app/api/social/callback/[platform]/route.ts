@@ -37,10 +37,10 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ platform: s
   const cookieState = (await cookies()).get("pb_oauth_state")?.value;
   if (!code || !state) return back(req, { error: "Authorization response is missing the code or state." });
   if (!cookieState || cookieState !== state) {
-    logAudit({ workspaceId: auth.workspace.id, userId: auth.user.id, action: "social.oauth_state_mismatch", entityType: "social_account", metadata: { platform } });
+    await logAudit({ workspaceId: auth.workspace.id, userId: auth.user.id, action: "social.oauth_state_mismatch", entityType: "social_account", metadata: { platform } });
     return back(req, { error: "Authorization state check failed. Start the connection again." });
   }
-  const st = consumeOAuthState(state, auth.user.id, platform);
+  const st = await consumeOAuthState(state, auth.user.id, platform);
   if (!st || st.workspaceId !== auth.workspace.id) {
     return back(req, { error: "Authorization request expired or was already used. Start the connection again." });
   }
@@ -62,11 +62,11 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ platform: s
       tokenExpiresAt: tokens.expiresAt ?? null,
       metadata: { ...(st.options ?? {}) },
     });
-    saveConnectedAccount({ workspaceId: st.workspaceId, userId: auth.user.id, platform, tokens, profile });
+    await saveConnectedAccount({ workspaceId: st.workspaceId, userId: auth.user.id, platform, tokens, profile });
     return back(req, { connected: platform });
   } catch (e: any) {
     const message = String(e?.message ?? "Connection failed.").slice(0, 220);
-    logAudit({ workspaceId: st.workspaceId, userId: auth.user.id, action: "social.connect_failed", entityType: "social_account", metadata: { platform, error: message } });
+    await logAudit({ workspaceId: st.workspaceId, userId: auth.user.id, action: "social.connect_failed", entityType: "social_account", metadata: { platform, error: message } });
     return back(req, { error: message });
   }
 }

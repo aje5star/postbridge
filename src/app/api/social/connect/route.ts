@@ -39,12 +39,12 @@ export const POST = route(async (req: NextRequest) => {
     if (!adapter.connectWithCredentials) throw new HttpError("This platform does not support credential connection.", 400);
     try {
       const { tokens, profile } = await adapter.connectWithCredentials(input.credentials ?? {});
-      const accountId = saveConnectedAccount({ workspaceId: auth.workspace.id, userId: auth.user.id, platform, tokens, profile });
+      const accountId = await saveConnectedAccount({ workspaceId: auth.workspace.id, userId: auth.user.id, platform, tokens, profile });
       void requestIp(req);
       const label = profile.handle || profile.name;
       return ok({ ok: true, kind: "connected", accountId, message: `${adapter.displayName} connected as ${label}.` }, 201);
     } catch (e: any) {
-      logAudit({ workspaceId: auth.workspace.id, userId: auth.user.id, action: "social.connect_failed", entityType: "social_account", metadata: { platform, error: String(e?.message ?? "").slice(0, 200) } });
+      await logAudit({ workspaceId: auth.workspace.id, userId: auth.user.id, action: "social.connect_failed", entityType: "social_account", metadata: { platform, error: String(e?.message ?? "").slice(0, 200) } });
       throw e;
     }
   }
@@ -58,7 +58,7 @@ export const POST = route(async (req: NextRequest) => {
     codeVerifier = pair.verifier;
     codeChallenge = pair.challenge;
   }
-  const state = createOAuthState({ userId: auth.user.id, workspaceId: auth.workspace.id, platform, redirectUri, codeVerifier, options: input.options });
+  const state = await createOAuthState({ userId: auth.user.id, workspaceId: auth.workspace.id, platform, redirectUri, codeVerifier, options: input.options });
   const start = adapter.authorizeAccount({ redirectUri, state, codeChallenge });
   if (start.kind !== "redirect") {
     throw new HttpError(start.reason, 409, "setup_required", { missing: start.missing });

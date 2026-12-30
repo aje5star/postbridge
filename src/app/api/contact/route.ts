@@ -14,7 +14,7 @@ export const POST = route(async (req: NextRequest) => {
   const input = await readJson(req, contactSchema);
   if (input.website) return ok({ ok: true, message: "Thanks! We will get back to you soon." });
   const id = newId("msg");
-  run(`INSERT INTO contact_messages (id, name, email, subject, message) VALUES (?, ?, ?, ?, ?)`, [id, input.name, input.email, input.subject, input.message]);
-  logAudit({ action: "contact.message_received", entityType: "contact_message", entityId: id, ip });
+  await run(`INSERT INTO contact_messages (id, name, email, subject, message) VALUES (?, ?, ?, ?, ?)`, [id, input.name, input.email, input.subject, input.message]);
+  await logAudit({ action: "contact.message_received", entityType: "contact_message", entityId: id, ip });
   return ok({ ok: true, message: "Thanks! Your message was received. We usually reply within one business day." }, 201);
 });

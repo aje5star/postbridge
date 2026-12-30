@@ -1,7 +1,7 @@
 import { run } from "./db";
 import { newId } from "./crypto";
 
-export function logAudit(entry: {
+export async function logAudit(entry: {
   workspaceId?: string | null;
   userId?: string | null;
   action: string;
@@ -11,7 +11,7 @@ export function logAudit(entry: {
   ip?: string;
 }) {
   try {
-    run(
+    await run(
       `INSERT INTO audit_logs (id, workspace_id, user_id, action, entity_type, entity_id, metadata, ip)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       [

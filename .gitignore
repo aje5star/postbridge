@@ -12,3 +12,6 @@ data/
 next-env.d.ts
 tsconfig.tsbuildinfo
 shots/
+/freebuff-sites-build/
+/.open-next/
+/.wrangler/

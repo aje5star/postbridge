@@ -62,7 +62,7 @@ function cookieOptions(maxAgeSeconds: number) {
 export async function createSession(userId: string, meta?: { userAgent?: string; ip?: string }) {
   const token = randomToken(32);
   const expires = new Date(Date.now() + SESSION_DAYS * 24 * 3600 * 1000).toISOString();
-  run(
+  await run(
     `INSERT INTO sessions (id, user_id, token_hash, user_agent, ip, expires_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
     [newId("ses"), userId, sha256(token), meta?.userAgent?.slice(0, 300) ?? null, meta?.ip ?? null, expires, nowIso()]
   );
@@ -75,18 +75,18 @@ export async function destroyCurrentSession() {
   const store = await cookies();
   const token = store.get(SESSION_COOKIE)?.value;
   if (token) {
-    run(`UPDATE sessions SET revoked_at = ? WHERE token_hash = ?`, [nowIso(), sha256(token)]);
+    await run(`UPDATE sessions SET revoked_at = ? WHERE token_hash = ?`, [nowIso(), sha256(token)]);
   }
   store.set(SESSION_COOKIE, "", { ...cookieOptions(0), maxAge: 0 });
   store.set(WORKSPACE_COOKIE, "", { ...cookieOptions(0), maxAge: 0 });
 }
 
 export async function revokeAllSessions(userId: string) {
-  run(`UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL`, [nowIso(), userId]);
+  await run(`UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL`, [nowIso(), userId]);
 }
 
 async function activeWorkspaceFor(userId: string, requestedId?: string | null): Promise<{ current: WorkspaceRow; workspaces: WorkspaceRow[]; memberRole: string } | null> {
-  const workspaces = all<WorkspaceRow & { member_role: string }>(
+  const workspaces = await all<WorkspaceRow & { member_role: string }>(
     `SELECT w.id, w.owner_id, w.name, w.slug, w.plan, w.created_at, wm.role AS member_role
        FROM workspaces w
        JOIN workspace_members wm ON wm.workspace_id = w.id
@@ -110,24 +110,24 @@ export const getAuth = cache(async (): Promise<AuthContext | null> => {
   const token = store.get(SESSION_COOKIE)?.value;
   if (!token) return null;
 
-  const session = get<{ id: string; user_id: string; expires_at: string }>(
+  const session = await get<{ id: string; user_id: string; expires_at: string }>(
     `SELECT id, user_id, expires_at FROM sessions WHERE token_hash = ? AND revoked_at IS NULL`,
     [sha256(token)]
   );
   if (!session) return null;
   if (new Date(session.expires_at).getTime() < Date.now()) {
-    run(`UPDATE sessions SET revoked_at = ? WHERE id = ?`, [nowIso(), session.id]);
+    await run(`UPDATE sessions SET revoked_at = ? WHERE id = ?`, [nowIso(), session.id]);
     return null;
   }
 
-  const user = get<UserRow>(
+  const user = await get<UserRow>(
     `SELECT id, email, email_verified_at, created_at, last_login_at FROM users WHERE id = ?`,
     [session.user_id]
   );
   if (!user) return null;
   if (!user.email_verified_at) return null;
 
-  const profile = get<ProfileRow>(
+  const profile = await get<ProfileRow>(
     `SELECT id, user_id, full_name, avatar_url, company, timezone, theme, role, onboarded FROM profiles WHERE user_id = ?`,
     [user.id]
   );
@@ -137,7 +137,7 @@ export const getAuth = cache(async (): Promise<AuthContext | null> => {
   const ws = await activeWorkspaceFor(user.id, requestedWs);
   if (!ws) return null;
 
-  run(`UPDATE sessions SET last_seen_at = ? WHERE id = ?`, [nowIso(), session.id]);
+  await run(`UPDATE sessions SET last_seen_at = ? WHERE id = ?`, [nowIso(), session.id]);
 
   return {
     user,

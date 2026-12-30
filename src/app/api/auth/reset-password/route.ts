@@ -8,6 +8,6 @@ export const POST = route(async (req: NextRequest) => {
   const limit = rateLimit(`reset:${requestIp(req)}`, 10, 15 * 60 * 1000);
   if (!limit.ok) return tooManyRequests(limit.retryAfterSeconds);
   const input = await readJson(req, resetPasswordSchema);
-  resetPasswordWithToken(input.token, input.password);
+  await resetPasswordWithToken(input.token, input.password);
   return ok({ ok: true, message: "Password updated. Log in with your new password.", redirectTo: "/login" });
 });

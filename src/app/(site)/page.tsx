@@ -44,10 +44,12 @@ const FEATURES = [
 
 const TONE_TO_BADGE: Record<string, string> = { blue: "badge-blue", violet: "badge-violet", cyan: "badge-blue" };
 
-export default function HomePage() {
-  const plans = getAllPlans();
-  const announcement = all<{ id: string; title: string; body: string; level: string }>(
-    `SELECT id, title, body, level FROM announcements WHERE is_published = 1 ORDER BY created_at DESC LIMIT 1`
+export default async function HomePage() {
+  const plans = await getAllPlans();
+  const announcement = (
+    await all<{ id: string; title: string; body: string; level: string }>(
+      `SELECT id, title, body, level FROM announcements WHERE is_published = 1 ORDER BY created_at DESC LIMIT 1`
+    )
   )[0];
 
   return (

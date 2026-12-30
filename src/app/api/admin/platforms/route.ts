@@ -7,7 +7,7 @@ import { PLATFORMS, isPlatformId } from "@/lib/platforms";
 export const GET = route(async (_req: NextRequest) => {
   await requireApiAdmin();
   const statuses = getIntegrationStatuses();
-  const counts = all<any>(
+  const counts = await all<any>(
     `SELECT platform, status, COUNT(*) AS c FROM social_accounts WHERE status <> 'disconnected' GROUP BY platform, status`
   );
   const byPlatform = new Map<string, { connected: number; needs_reauth: number; error: number }>();

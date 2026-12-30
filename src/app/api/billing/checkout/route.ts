@@ -25,9 +25,9 @@ export const POST = route(async (req: NextRequest) => {
   const stripe = getStripe()!;
   const origin = req.headers.get("origin") ?? `https://${req.headers.get("host")}`;
 
-  let sub = get<{ stripe_customer_id: string | null }>(`SELECT stripe_customer_id FROM subscriptions WHERE workspace_id = ?`, [auth.workspace.id]);
+  let sub = await get<{ stripe_customer_id: string | null }>(`SELECT stripe_customer_id FROM subscriptions WHERE workspace_id = ?`, [auth.workspace.id]);
   if (!sub) {
-    run(`INSERT INTO subscriptions (id, workspace_id, plan, status) VALUES (?, ?, 'free', 'active')`, [newId("sub"), auth.workspace.id]);
+    await run(`INSERT INTO subscriptions (id, workspace_id, plan, status) VALUES (?, ?, 'free', 'active')`, [newId("sub"), auth.workspace.id]);
     sub = { stripe_customer_id: null };
   }
   let customerId = sub.stripe_customer_id;
@@ -38,7 +38,7 @@ export const POST = route(async (req: NextRequest) => {
       metadata: { workspaceId: auth.workspace.id, userId: auth.user.id },
     });
     customerId = customer.id;
-    run(`UPDATE subscriptions SET stripe_customer_id = ?, updated_at = ? WHERE workspace_id = ?`, [customerId, nowIso(), auth.workspace.id]);
+    await run(`UPDATE subscriptions SET stripe_customer_id = ?, updated_at = ? WHERE workspace_id = ?`, [customerId, nowIso(), auth.workspace.id]);
   }
 
   const sessionParams: Stripe.Checkout.SessionCreateParams = {
@@ -53,6 +53,6 @@ export const POST = route(async (req: NextRequest) => {
     allow_promotion_codes: true,
   };
   const session = await stripe.checkout.sessions.create(sessionParams);
-  logAudit({ workspaceId: auth.workspace.id, userId: auth.user.id, action: "billing.checkout_created", entityType: "subscription", metadata: { interval } });
+  await logAudit({ workspaceId: auth.workspace.id, userId: auth.user.id, action: "billing.checkout_created", entityType: "subscription", metadata: { interval } });
   return ok({ ok: true, url: session.url });
 });

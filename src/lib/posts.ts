@@ -1,4 +1,4 @@
-import { all, get, run, nowIso, parseJson, transaction } from "./db";
+import { all, get, run, nowIso, parseJson } from "./db";
 import { newId } from "./crypto";
 import { HttpError } from "./http";
 import type { AuthContext } from "./auth";
@@ -6,7 +6,7 @@ import type { PostInput } from "./validation";
 import { PLATFORMS, isPlatformId } from "./platforms";
 import { getPlan, getWorkspaceUsage } from "./entitlements";
 import { validateContentForPlatform } from "./validation";
-import { refreshPostStatus, upsertJobForDestination, processDueJobs } from "./publishing/engine";
+import { refreshPostStatus, upsertJobForDestination, processDueJobs, runInBackground } from "./publishing/engine";
 import { logAudit } from "./audit";
 
 export type SocialAccountLite = {
@@ -39,22 +39,20 @@ export type DestinationRecord = {
   updated_at: string;
 };
 
-/** Trigger the in-process worker without blocking the HTTP response. */
+/** Runs the publishing queue after the HTTP response (ctx.waitUntil on Workers, background promise on Node). */
 function kickWorker() {
-  setTimeout(() => {
-    processDueJobs({ limit: 5 }).catch((e) => console.error("[worker] background run failed", e));
-  }, 50);
+  runInBackground(processDueJobs({ limit: 5 }));
 }
 
-export function activePublishingLoad(workspaceId: string): number {
-  const row = get<{ c: number }>(
+export async function activePublishingLoad(workspaceId: string): Promise<number> {
+  const row = await get<{ c: number }>(
     `SELECT COUNT(*) AS c FROM post_destinations WHERE workspace_id = ? AND status IN ('pending','scheduled','processing')`,
     [workspaceId]
   );
   return Number(row?.c ?? 0);
 }
 
-export function savePost(auth: AuthContext, input: PostInput, postId?: string) {
+export async function savePost(auth: AuthContext, input: PostInput, postId?: string) {
   const workspaceId = auth.workspace.id;
   const action = input.status;
   const scheduledFor = input.scheduledFor ? new Date(input.scheduledFor) : null;
@@ -70,7 +68,7 @@ export function savePost(auth: AuthContext, input: PostInput, postId?: string) {
   // Load existing post (must belong to this workspace).
   let existing: { id: string; status: string; author_id: string | null } | undefined;
   if (postId) {
-    existing = get(`SELECT id, status, author_id FROM posts WHERE id = ? AND workspace_id = ?`, [postId, workspaceId]);
+    existing = await get(`SELECT id, status, author_id FROM posts WHERE id = ? AND workspace_id = ?`, [postId, workspaceId]);
     if (!existing) throw new HttpError("Post not found.", 404, "not_found");
     if (["processing"].includes(existing.status) && action !== "draft") {
       throw new HttpError("This post is being published right now. Try again in a moment.", 409, "post_processing");
@@ -81,7 +79,7 @@ export function savePost(auth: AuthContext, input: PostInput, postId?: string) {
   const destInputs = input.destinations.filter((d, i, arr) => arr.findIndex((x) => x.socialAccountId === d.socialAccountId) === i);
   const accounts = new Map<string, SocialAccountLite>();
   for (const d of destInputs) {
-    const acc = get<SocialAccountLite>(
+    const acc = await get<SocialAccountLite>(
       `SELECT id, workspace_id, platform, account_name, account_handle, status, token_expires_at FROM social_accounts WHERE id = ? AND workspace_id = ?`,
       [d.socialAccountId, workspaceId]
     );
@@ -95,14 +93,14 @@ export function savePost(auth: AuthContext, input: PostInput, postId?: string) {
 
   // Validate media ownership.
   const mediaRows = input.mediaIds.length
-    ? all<{ id: string; file_name: string; mime_type: string; kind: "image" | "video"; size_bytes: number }>(
+    ? await all<{ id: string; file_name: string; mime_type: string; kind: "image" | "video"; size_bytes: number }>(
         `SELECT id, file_name, mime_type, kind, size_bytes FROM media_assets
           WHERE workspace_id = ? AND deleted_at IS NULL AND id IN (${input.mediaIds.map(() => "?").join(",")})`,
         [workspaceId, ...input.mediaIds]
       )
     : [];
   if (mediaRows.length !== input.mediaIds.length) throw new HttpError("One or more media files were not found in your library.", 404, "media_not_found");
-  const usage = getWorkspaceUsage(workspaceId);
+  const usage = await getWorkspaceUsage(workspaceId);
   if (mediaRows.length > usage.plan.maxMediaPerPost) {
     throw new HttpError(`Your plan allows up to ${usage.plan.maxMediaPerPost} media files per post.`, 402, "plan_limit");
   }
@@ -127,15 +125,17 @@ export function savePost(auth: AuthContext, input: PostInput, postId?: string) {
 
   // Plan quota: each destination that will be published counts as one publishing action this month.
   if (action === "schedule" || action === "publish") {
-    const plan = getPlan(usage.planKey);
+    const plan = await getPlan(usage.planKey);
     const alreadyCounted = existing
-      ? all<{ id: string }>(
-          `SELECT id FROM post_destinations WHERE post_id = ? AND status IN ('pending','scheduled','processing')`,
-          [existing.id]
+      ? (
+          await all<{ id: string }>(
+            `SELECT id FROM post_destinations WHERE post_id = ? AND status IN ('pending','scheduled','processing')`,
+            [existing.id]
+          )
         ).map((r) => r.id)
       : [];
     const newCount = destInputs.length;
-    const projected = usage.publishes.used + activePublishingLoad(workspaceId) - alreadyCounted.length + newCount;
+    const projected = usage.publishes.used + (await activePublishingLoad(workspaceId)) - alreadyCounted.length + newCount;
     if (projected > plan.maxPublishesPerMonth) {
       throw new HttpError(
         `This action would use ${projected} publishing actions this month, but the ${plan.name} plan allows ${plan.maxPublishesPerMonth}. Upgrade to Pro or schedule fewer destinations.`,
@@ -148,101 +148,98 @@ export function savePost(auth: AuthContext, input: PostInput, postId?: string) {
   const now = nowIso();
   const runsNow = action === "publish";
 
-  const result = transaction(() => {
-    let pid = postId;
-    if (!pid) {
-      pid = newId("post");
-      run(
-        `INSERT INTO posts (id, workspace_id, author_id, title, base_caption, link_url, status, scheduled_for, timezone)
-         VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?)`,
-        [pid, workspaceId, auth.user.id, input.title, input.baseCaption, input.linkUrl, scheduledFor && action === "schedule" ? scheduledFor.toISOString() : null, input.timezone || "UTC"]
-      );
-    } else {
-      run(
-        `UPDATE posts SET title = ?, base_caption = ?, link_url = ?, scheduled_for = ?, timezone = ?, updated_at = ? WHERE id = ? AND workspace_id = ?`,
-        [input.title, input.baseCaption, input.linkUrl, scheduledFor && action === "schedule" ? scheduledFor.toISOString() : null, input.timezone || "UTC", now, pid, workspaceId]
-      );
-    }
-    const finalPostId = pid!;
+  let finalPostId = postId;
+  if (!finalPostId) {
+    finalPostId = newId("post");
+    await run(
+      `INSERT INTO posts (id, workspace_id, author_id, title, base_caption, link_url, status, scheduled_for, timezone)
+       VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?)`,
+      [finalPostId, workspaceId, auth.user.id, input.title, input.baseCaption, input.linkUrl, scheduledFor && action === "schedule" ? scheduledFor.toISOString() : null, input.timezone || "UTC"]
+    );
+  } else {
+    await run(
+      `UPDATE posts SET title = ?, base_caption = ?, link_url = ?, scheduled_for = ?, timezone = ?, updated_at = ? WHERE id = ? AND workspace_id = ?`,
+      [input.title, input.baseCaption, input.linkUrl, scheduledFor && action === "schedule" ? scheduledFor.toISOString() : null, input.timezone || "UTC", now, finalPostId, workspaceId]
+    );
+  }
 
-    // Sync media attachments: detach media no longer selected, attach selected.
-    run(`UPDATE media_assets SET post_id = NULL WHERE post_id = ? AND workspace_id = ?`, [finalPostId, workspaceId]);
-    for (const m of mediaRows) {
-      run(`UPDATE media_assets SET post_id = ? WHERE id = ? AND workspace_id = ?`, [finalPostId, m.id, workspaceId]);
-    }
+  // Sync media attachments: detach media no longer selected, attach selected.
+  await run(`UPDATE media_assets SET post_id = NULL WHERE post_id = ? AND workspace_id = ?`, [finalPostId, workspaceId]);
+  for (const m of mediaRows) {
+    await run(`UPDATE media_assets SET post_id = ? WHERE id = ? AND workspace_id = ?`, [finalPostId, m.id, workspaceId]);
+  }
 
-    // Sync destinations.
-    const existingDests = all<DestinationRecord>(`SELECT * FROM post_destinations WHERE post_id = ? AND workspace_id = ?`, [finalPostId, workspaceId]);
-    const keepAccountIds = new Set(destInputs.map((d) => d.socialAccountId));
-    for (const old of existingDests) {
-      const stillSelected = old.social_account_id && keepAccountIds.has(old.social_account_id);
-      if (!stillSelected) {
-        // Remove destination if it was never published; otherwise cancel remaining jobs and hide it by marking cancelled.
-        run(`UPDATE publishing_jobs SET status = 'cancelled', updated_at = ? WHERE destination_id = ? AND status IN ('scheduled','queued')`, [now, old.id]);
-        if (old.status === "published") {
-          run(`UPDATE post_destinations SET social_account_id = NULL, updated_at = ? WHERE id = ?`, [now, old.id]);
-        } else {
-          run(`DELETE FROM post_destinations WHERE id = ? AND workspace_id = ?`, [old.id, workspaceId]);
-        }
-      }
-    }
-
-    const savedDestinations: DestinationRecord[] = [];
-    for (const d of destInputs) {
-      const acc = accounts.get(d.socialAccountId)!;
-      const old = existingDests.find((x) => x.social_account_id === d.socialAccountId);
-      const caption = d.caption !== undefined && d.caption !== null ? d.caption : input.baseCaption;
-      const status = action === "draft" ? "draft" : action === "schedule" ? "scheduled" : "pending";
-      const destScheduledFor = action === "schedule" && scheduledFor ? scheduledFor.toISOString() : null;
-
-      let destId: string;
-      if (old) {
-        destId = old.id;
-        if (old.status === "published") {
-          // Already published destinations are immutable history: update the stored caption only.
-          run(`UPDATE post_destinations SET caption = ?, updated_at = ? WHERE id = ? AND workspace_id = ?`, [caption, now, old.id, workspaceId]);
-          savedDestinations.push({ ...old, caption });
-          continue;
-        }
-        run(
-          `UPDATE post_destinations SET caption = ?, status = ?, scheduled_for = ?, error_message = NULL, error_code = NULL, updated_at = ? WHERE id = ? AND workspace_id = ?`,
-          [caption, status, destScheduledFor, now, old.id, workspaceId]
-        );
-        run(`UPDATE publishing_jobs SET status = 'cancelled', updated_at = ? WHERE destination_id = ? AND status IN ('scheduled','queued')`, [now, old.id]);
-        destId = old.id;
+  // Sync destinations.
+  const existingDests = await all<DestinationRecord>(`SELECT * FROM post_destinations WHERE post_id = ? AND workspace_id = ?`, [finalPostId, workspaceId]);
+  const keepAccountIds = new Set(destInputs.map((d) => d.socialAccountId));
+  for (const old of existingDests) {
+    const stillSelected = old.social_account_id && keepAccountIds.has(old.social_account_id);
+    if (!stillSelected) {
+      // Remove destination if it was never published; otherwise cancel remaining jobs and hide it by marking cancelled.
+      await run(`UPDATE publishing_jobs SET status = 'cancelled', updated_at = ? WHERE destination_id = ? AND status IN ('scheduled','queued')`, [now, old.id]);
+      if (old.status === "published") {
+        await run(`UPDATE post_destinations SET social_account_id = NULL, updated_at = ? WHERE id = ?`, [now, old.id]);
       } else {
-        destId = newId("dst");
-        run(
-          `INSERT INTO post_destinations (id, post_id, workspace_id, social_account_id, platform, caption, status, scheduled_for, idempotency_key)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [destId, finalPostId, workspaceId, acc.id, acc.platform, caption, status, destScheduledFor, `idem_${destId}`]
-        );
+        await run(`DELETE FROM post_destinations WHERE id = ? AND workspace_id = ?`, [old.id, workspaceId]);
       }
-
-      if (action === "schedule") {
-        upsertJobForDestination({
-          workspaceId,
-          postId: finalPostId,
-          destinationId: destId,
-          runAt: destScheduledFor!,
-          status: "scheduled",
-        });
-      } else if (action === "publish") {
-        run(`UPDATE post_destinations SET status = 'pending', updated_at = ? WHERE id = ?`, [now, destId]);
-        upsertJobForDestination({ workspaceId, postId: finalPostId, destinationId: destId, runAt: nowIso(), status: "queued" });
-      }
-      savedDestinations.push(get<DestinationRecord>(`SELECT * FROM post_destinations WHERE id = ?`, [destId])!);
     }
+  }
 
-    if (action === "draft") {
-      run(`UPDATE posts SET status = 'draft', scheduled_for = NULL, updated_at = ? WHERE id = ? AND workspace_id = ?`, [now, finalPostId, workspaceId]);
+  const savedDestinations: DestinationRecord[] = [];
+  for (const d of destInputs) {
+    const acc = accounts.get(d.socialAccountId)!;
+    const old = existingDests.find((x) => x.social_account_id === d.socialAccountId);
+    const caption = d.caption !== undefined && d.caption !== null ? d.caption : input.baseCaption;
+    const status = action === "draft" ? "draft" : action === "schedule" ? "scheduled" : "pending";
+    const destScheduledFor = action === "schedule" && scheduledFor ? scheduledFor.toISOString() : null;
+
+    let destId: string;
+    if (old) {
+      destId = old.id;
+      if (old.status === "published") {
+        // Already published destinations are immutable history: update the stored caption only.
+        await run(`UPDATE post_destinations SET caption = ?, updated_at = ? WHERE id = ? AND workspace_id = ?`, [caption, now, old.id, workspaceId]);
+        savedDestinations.push({ ...old, caption });
+        continue;
+      }
+      await run(
+        `UPDATE post_destinations SET caption = ?, status = ?, scheduled_for = ?, error_message = NULL, error_code = NULL, updated_at = ? WHERE id = ? AND workspace_id = ?`,
+        [caption, status, destScheduledFor, now, old.id, workspaceId]
+      );
+      await run(`UPDATE publishing_jobs SET status = 'cancelled', updated_at = ? WHERE destination_id = ? AND status IN ('scheduled','queued')`, [now, old.id]);
+      destId = old.id;
     } else {
-      refreshPostStatus(finalPostId, workspaceId, auth.user.id);
+      destId = newId("dst");
+      await run(
+        `INSERT INTO post_destinations (id, post_id, workspace_id, social_account_id, platform, caption, status, scheduled_for, idempotency_key)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [destId, finalPostId, workspaceId, acc.id, acc.platform, caption, status, destScheduledFor, `idem_${destId}`]
+      );
     }
-    return { postId: finalPostId, destinations: savedDestinations };
-  });
 
-  logAudit({
+    if (action === "schedule") {
+      await upsertJobForDestination({
+        workspaceId,
+        postId: finalPostId,
+        destinationId: destId,
+        runAt: destScheduledFor!,
+        status: "scheduled",
+      });
+    } else if (action === "publish") {
+      await run(`UPDATE post_destinations SET status = 'pending', updated_at = ? WHERE id = ?`, [now, destId]);
+      await upsertJobForDestination({ workspaceId, postId: finalPostId, destinationId: destId, runAt: nowIso(), status: "queued" });
+    }
+    savedDestinations.push((await get<DestinationRecord>(`SELECT * FROM post_destinations WHERE id = ?`, [destId]))!);
+  }
+
+  if (action === "draft") {
+    await run(`UPDATE posts SET status = 'draft', scheduled_for = NULL, updated_at = ? WHERE id = ? AND workspace_id = ?`, [now, finalPostId, workspaceId]);
+  } else {
+    await refreshPostStatus(finalPostId, workspaceId, auth.user.id);
+  }
+  const result = { postId: finalPostId, destinations: savedDestinations };
+
+  await logAudit({
     workspaceId,
     userId: auth.user.id,
     action: action === "draft" ? "post.saved_draft" : action === "schedule" ? "post.scheduled" : "post.publish_requested",
@@ -255,64 +252,60 @@ export function savePost(auth: AuthContext, input: PostInput, postId?: string) {
   return result;
 }
 
-export function deletePost(auth: AuthContext, postId: string) {
-  const post = get<{ id: string; status: string }>(`SELECT id, status FROM posts WHERE id = ? AND workspace_id = ?`, [postId, auth.workspace.id]);
+export async function deletePost(auth: AuthContext, postId: string) {
+  const post = await get<{ id: string; status: string }>(`SELECT id, status FROM posts WHERE id = ? AND workspace_id = ?`, [postId, auth.workspace.id]);
   if (!post) throw new HttpError("Post not found.", 404, "not_found");
   if (post.status === "publishing") throw new HttpError("This post is publishing right now and cannot be deleted.", 409, "post_processing");
-  transaction(() => {
-    run(
-      `UPDATE publishing_jobs SET status = 'cancelled', updated_at = ? WHERE post_id = ? AND workspace_id = ? AND status IN ('scheduled','queued')`,
-      [nowIso(), postId, auth.workspace.id]
-    );
-    // Published history: keep the post but cancel jobs; unpublishable drafts are removed completely.
-    const publishedCount = Number(
-      get<{ c: number }>(`SELECT COUNT(*) AS c FROM post_destinations WHERE post_id = ? AND status = 'published'`, [postId])?.c ?? 0
-    );
-    if (publishedCount > 0) {
-      run(`UPDATE posts SET status = 'cancelled', scheduled_for = NULL, updated_at = ? WHERE id = ?`, [nowIso(), postId]);
-      run(`UPDATE post_destinations SET status = 'cancelled', updated_at = ? WHERE post_id = ? AND status IN ('draft','scheduled','pending','failed')`, [nowIso(), postId]);
-      run(`UPDATE media_assets SET post_id = NULL WHERE post_id = ?`, [postId]);
-    } else {
-      run(`DELETE FROM posts WHERE id = ? AND workspace_id = ?`, [postId, auth.workspace.id]);
-      run(`UPDATE media_assets SET post_id = NULL WHERE post_id = ?`, [postId]);
-    }
-  });
-  logAudit({ workspaceId: auth.workspace.id, userId: auth.user.id, action: "post.deleted", entityType: "post", entityId: postId });
+  await run(
+    `UPDATE publishing_jobs SET status = 'cancelled', updated_at = ? WHERE post_id = ? AND workspace_id = ? AND status IN ('scheduled','queued')`,
+    [nowIso(), postId, auth.workspace.id]
+  );
+  // Published history: keep the post but cancel jobs; unpublishable drafts are removed completely.
+  const publishedCount = Number(
+    (await get<{ c: number }>(`SELECT COUNT(*) AS c FROM post_destinations WHERE post_id = ? AND status = 'published'`, [postId]))?.c ?? 0
+  );
+  if (publishedCount > 0) {
+    await run(`UPDATE posts SET status = 'cancelled', scheduled_for = NULL, updated_at = ? WHERE id = ?`, [nowIso(), postId]);
+    await run(`UPDATE post_destinations SET status = 'cancelled', updated_at = ? WHERE post_id = ? AND status IN ('draft','scheduled','pending','failed')`, [nowIso(), postId]);
+    await run(`UPDATE media_assets SET post_id = NULL WHERE post_id = ?`, [postId]);
+  } else {
+    await run(`DELETE FROM posts WHERE id = ? AND workspace_id = ?`, [postId, auth.workspace.id]);
+    await run(`UPDATE media_assets SET post_id = NULL WHERE post_id = ?`, [postId]);
+  }
+  await logAudit({ workspaceId: auth.workspace.id, userId: auth.user.id, action: "post.deleted", entityType: "post", entityId: postId });
 }
 
-export function retryDestination(auth: AuthContext, destinationId: string) {
-  const dest = get<DestinationRecord>(`SELECT * FROM post_destinations WHERE id = ? AND workspace_id = ?`, [destinationId, auth.workspace.id]);
+export async function retryDestination(auth: AuthContext, destinationId: string) {
+  const dest = await get<DestinationRecord>(`SELECT * FROM post_destinations WHERE id = ? AND workspace_id = ?`, [destinationId, auth.workspace.id]);
   if (!dest) throw new HttpError("Destination not found.", 404, "not_found");
   if (!["failed", "cancelled", "scheduled"].includes(dest.status)) throw new HttpError("Only failed or cancelled destinations can be retried.", 409, "invalid_state");
-  const post = get<{ id: string; author_id: string | null }>(`SELECT id, author_id FROM posts WHERE id = ?`, [dest.post_id]);
+  const post = await get<{ id: string; author_id: string | null }>(`SELECT id, author_id FROM posts WHERE id = ?`, [dest.post_id]);
   const now = nowIso();
-  run(`UPDATE post_destinations SET status = 'pending', error_message = NULL, error_code = NULL, updated_at = ? WHERE id = ?`, [now, dest.id]);
-  run(
+  await run(`UPDATE post_destinations SET status = 'pending', error_message = NULL, error_code = NULL, updated_at = ? WHERE id = ?`, [now, dest.id]);
+  await run(
     `INSERT INTO publishing_jobs (id, workspace_id, post_id, destination_id, status, run_at, idempotency_key)
      VALUES (?, ?, ?, ?, 'queued', ?, ?)
      ON CONFLICT(destination_id) DO UPDATE SET status = 'queued', run_at = excluded.run_at, attempts = 0, last_error = NULL, completed_at = NULL, updated_at = ?`,
     [newId("job"), auth.workspace.id, dest.post_id, dest.id, now, `job_${dest.id}`, now]
   );
-  run(`UPDATE posts SET status = 'publishing', updated_at = ? WHERE id = ?`, [now, dest.post_id]);
-  logAudit({ workspaceId: auth.workspace.id, userId: auth.user.id, action: "publish.retry_requested", entityType: "post_destination", entityId: dest.id });
+  await run(`UPDATE posts SET status = 'publishing', updated_at = ? WHERE id = ?`, [now, dest.post_id]);
+  await logAudit({ workspaceId: auth.workspace.id, userId: auth.user.id, action: "publish.retry_requested", entityType: "post_destination", entityId: dest.id });
   kickWorker();
   void post;
   return { ok: true };
 }
 
-export function cancelPostSchedule(auth: AuthContext, postId: string) {
-  const post = get<{ id: string }>(`SELECT id FROM posts WHERE id = ? AND workspace_id = ?`, [postId, auth.workspace.id]);
+export async function cancelPostSchedule(auth: AuthContext, postId: string) {
+  const post = await get<{ id: string }>(`SELECT id FROM posts WHERE id = ? AND workspace_id = ?`, [postId, auth.workspace.id]);
   if (!post) throw new HttpError("Post not found.", 404, "not_found");
   const now = nowIso();
-  transaction(() => {
-    run(`UPDATE publishing_jobs SET status = 'cancelled', updated_at = ? WHERE post_id = ? AND workspace_id = ? AND status IN ('scheduled','queued')`, [now, postId, auth.workspace.id]);
-    run(
-      `UPDATE post_destinations SET status = 'draft', scheduled_for = NULL, updated_at = ? WHERE post_id = ? AND workspace_id = ? AND status IN ('scheduled','pending','failed')`,
-      [now, postId, auth.workspace.id]
-    );
-    run(`UPDATE posts SET status = 'draft', scheduled_for = NULL, updated_at = ? WHERE id = ? AND workspace_id = ?`, [now, postId, auth.workspace.id]);
-  });
-  logAudit({ workspaceId: auth.workspace.id, userId: auth.user.id, action: "post.schedule_cancelled", entityType: "post", entityId: postId });
+  await run(`UPDATE publishing_jobs SET status = 'cancelled', updated_at = ? WHERE post_id = ? AND workspace_id = ? AND status IN ('scheduled','queued')`, [now, postId, auth.workspace.id]);
+  await run(
+    `UPDATE post_destinations SET status = 'draft', scheduled_for = NULL, updated_at = ? WHERE post_id = ? AND workspace_id = ? AND status IN ('scheduled','pending','failed')`,
+    [now, postId, auth.workspace.id]
+  );
+  await run(`UPDATE posts SET status = 'draft', scheduled_for = NULL, updated_at = ? WHERE id = ? AND workspace_id = ?`, [now, postId, auth.workspace.id]);
+  await logAudit({ workspaceId: auth.workspace.id, userId: auth.user.id, action: "post.schedule_cancelled", entityType: "post", entityId: postId });
 }
 
 export type PostListItem = {
@@ -345,7 +338,7 @@ export type PostListItem = {
   media: { id: string; file_name: string; mime_type: string; kind: string; size_bytes: number }[];
 };
 
-export function listPosts(workspaceId: string, opts: { statuses?: string[]; limit?: number; destinationStatus?: string; search?: string } = {}): PostListItem[] {
+export async function listPosts(workspaceId: string, opts: { statuses?: string[]; limit?: number; destinationStatus?: string; search?: string } = {}): Promise<PostListItem[]> {
   const limit = Math.min(opts.limit ?? 100, 200);
   const params: unknown[] = [workspaceId];
   let where = `p.workspace_id = ?`;
@@ -361,33 +354,35 @@ export function listPosts(workspaceId: string, opts: { statuses?: string[]; limi
     where += ` AND (p.title LIKE ? OR p.base_caption LIKE ?)`;
     params.push(`%${opts.search}%`, `%${opts.search}%`);
   }
-  const posts = all<any>(
+  const posts = await all<any>(
     `SELECT p.*, (SELECT COUNT(*) FROM post_destinations d WHERE d.post_id = p.id) AS dest_count
        FROM posts p WHERE ${where}
       ORDER BY COALESCE(p.scheduled_for, p.published_at, p.updated_at) DESC LIMIT ?`,
     [...params, limit]
   );
-  return posts.map((p) => hydratePost(p));
+  return Promise.all(posts.map((p) => hydratePost(p)));
 }
 
-export function getPostDetail(workspaceId: string, postId: string): PostListItem | null {
-  const p = get<any>(`SELECT * FROM posts WHERE id = ? AND workspace_id = ?`, [postId, workspaceId]);
+export async function getPostDetail(workspaceId: string, postId: string): Promise<PostListItem | null> {
+  const p = await get<any>(`SELECT * FROM posts WHERE id = ? AND workspace_id = ?`, [postId, workspaceId]);
   if (!p) return null;
   return hydratePost(p);
 }
 
-function hydratePost(p: any): PostListItem {
-  const destinations = all<any>(
-    `SELECT d.id, d.platform, d.status, d.caption, d.scheduled_for, d.published_at, d.external_url, d.error_message, d.error_code,
-            d.attempt_count, d.social_account_id, s.account_name, s.account_handle
-       FROM post_destinations d LEFT JOIN social_accounts s ON s.id = d.social_account_id
-      WHERE d.post_id = ? ORDER BY d.created_at ASC`,
-    [p.id]
-  );
-  const media = all<{ id: string; file_name: string; mime_type: string; kind: string; size_bytes: number }>(
-    `SELECT id, file_name, mime_type, kind, size_bytes FROM media_assets WHERE post_id = ? AND deleted_at IS NULL ORDER BY created_at ASC`,
-    [p.id]
-  );
+async function hydratePost(p: any): Promise<PostListItem> {
+  const [destinations, media] = await Promise.all([
+    all<any>(
+      `SELECT d.id, d.platform, d.status, d.caption, d.scheduled_for, d.published_at, d.external_url, d.error_message, d.error_code,
+              d.attempt_count, d.social_account_id, s.account_name, s.account_handle
+         FROM post_destinations d LEFT JOIN social_accounts s ON s.id = d.social_account_id
+        WHERE d.post_id = ? ORDER BY d.created_at ASC`,
+      [p.id]
+    ),
+    all<{ id: string; file_name: string; mime_type: string; kind: string; size_bytes: number }>(
+      `SELECT id, file_name, mime_type, kind, size_bytes FROM media_assets WHERE post_id = ? AND deleted_at IS NULL ORDER BY created_at ASC`,
+      [p.id]
+    ),
+  ]);
   return {
     id: p.id,
     title: p.title,
@@ -419,7 +414,7 @@ export type ActivityItem = {
   user_email: string | null;
 };
 
-export function recentActivity(workspaceId: string, limit = 12): ActivityItem[] {
+export async function recentActivity(workspaceId: string, limit = 12): Promise<ActivityItem[]> {
   return all<ActivityItem>(
     `SELECT a.id, a.action, a.entity_type, a.entity_id, a.metadata, a.created_at, u.email AS user_email
        FROM audit_logs a LEFT JOIN users u ON u.id = a.user_id

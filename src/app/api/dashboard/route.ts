@@ -10,9 +10,9 @@ import { platformLabel } from "@/lib/platforms";
 export const GET = route(async (_req: NextRequest) => {
   const auth = await requireApiAuth();
   const ws = auth.workspace.id;
-  const stats = getDashboardStats(ws);
-  const usage = getWorkspaceUsage(ws);
-  const accounts = listSocialAccounts(ws, false).map((a) => ({
+  const stats = await getDashboardStats(ws);
+  const usage = await getWorkspaceUsage(ws);
+  const accounts = (await listSocialAccounts(ws, false)).map((a) => ({
     id: a.id,
     platform: a.platform,
     platformName: platformLabel(a.platform),
@@ -22,16 +22,19 @@ export const GET = route(async (_req: NextRequest) => {
     tokenState: tokenState(a),
     tokenExpiresAt: a.token_expires_at,
   }));
-  const upcoming = listPosts(ws, { destinationStatus: "scheduled", limit: 5 });
-  const recent = listPosts(ws, { limit: 5 });
-  const activity = recentActivity(ws, 10);
-  const unread = Number(all<{ c: number }>(`SELECT COUNT(*) AS c FROM notifications WHERE user_id = ? AND read_at IS NULL`, [auth.user.id])[0]?.c ?? 0);
-  const failedDestinations = all<any>(
+  const [upcoming, recent, activity, unreadRows, failedDestinations] = await Promise.all([
+    listPosts(ws, { destinationStatus: "scheduled", limit: 5 }),
+    listPosts(ws, { limit: 5 }),
+    recentActivity(ws, 10),
+    all<{ c: number }>(`SELECT COUNT(*) AS c FROM notifications WHERE user_id = ? AND read_at IS NULL`, [auth.user.id]),
+    all<any>(
     `SELECT d.id, d.platform, d.error_message, d.error_code, d.updated_at, s.account_name
        FROM post_destinations d LEFT JOIN social_accounts s ON s.id = d.social_account_id
       WHERE d.workspace_id = ? AND d.status = 'failed' ORDER BY d.updated_at DESC LIMIT 5`,
-    [ws]
-  );
+      [ws]
+    ),
+  ]);
+  const unread = Number(unreadRows[0]?.c ?? 0);
   return ok({
     workspace: { id: auth.workspace.id, name: auth.workspace.name, plan: auth.workspace.plan },
     user: { email: auth.user.email, fullName: auth.profile.full_name, role: auth.profile.role },

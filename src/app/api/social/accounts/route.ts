@@ -6,12 +6,12 @@ import { PLATFORMS, isPlatformId } from "@/lib/platforms";
 
 export const GET = route(async (_req: NextRequest) => {
   const auth = await requireApiAuth();
-  const accounts = listSocialAccounts(auth.workspace.id, true).map((a) => ({
+  const accounts = (await listSocialAccounts(auth.workspace.id, true)).map((a) => ({
     ...a,
     platformName: isPlatformId(a.platform) ? PLATFORMS[a.platform].name : a.platform,
     tokenState: tokenState(a),
   }));
-  const usage = getWorkspaceUsage(auth.workspace.id);
+  const usage = await getWorkspaceUsage(auth.workspace.id);
   return ok({
     accounts,
     providers: publicProviderInfo(),

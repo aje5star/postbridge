@@ -7,8 +7,8 @@ export const dynamic = "force-dynamic";
 
 export default async function DashboardLayout({ children }: { children: React.ReactNode }) {
   const auth = await requireAuth("/dashboard");
-  const usage = getWorkspaceUsage(auth.workspace.id);
-  const announcement = get<{ title: string; body: string; level: string }>(
+  const usage = await getWorkspaceUsage(auth.workspace.id);
+  const announcement = await get<{ title: string; body: string; level: string }>(
     `SELECT title, body, level FROM announcements WHERE is_published = 1 ORDER BY created_at DESC LIMIT 1`
   );
 

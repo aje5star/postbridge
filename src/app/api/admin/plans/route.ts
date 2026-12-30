@@ -26,7 +26,7 @@ const planSchema = z.object({
 
 export const GET = route(async () => {
   await requireApiAdmin();
-  return ok({ plans: getAllPlans(), defaults: DEFAULT_PLANS });
+  return ok({ plans: await getAllPlans(), defaults: DEFAULT_PLANS });
 });
 
 /** Update plan entitlements. Stored in platform_settings; no code deploy needed. */
@@ -34,12 +34,12 @@ export const PUT = route(async (req: NextRequest) => {
   const admin = await requireApiAdmin();
   const input = await readJson(req, planSchema);
   const { key, ...rest } = input;
-  const current = getAllPlans()[key];
-  updatePlan(
+  const current = (await getAllPlans())[key];
+  await updatePlan(
     key,
     { ...current, ...rest, tagline: rest.tagline ?? current.tagline, features: rest.features && rest.features.length ? rest.features : current.features },
     admin.user.id
   );
-  logAudit({ workspaceId: admin.workspace.id, userId: admin.user.id, action: "admin.plan_updated", entityType: "platform_setting", entityId: `plan_${input.key}`, metadata: { ...input }, ip: requestIp(req) });
-  return ok({ ok: true, plans: getAllPlans(), message: `${input.name} plan limits saved.` });
+  await logAudit({ workspaceId: admin.workspace.id, userId: admin.user.id, action: "admin.plan_updated", entityType: "platform_setting", entityId: `plan_${input.key}`, metadata: { ...input }, ip: requestIp(req) });
+  return ok({ ok: true, plans: await getAllPlans(), message: `${input.name} plan limits saved.` });
 });

@@ -6,7 +6,7 @@ import { getPostDetail, savePost, deletePost } from "@/lib/posts";
 export const GET = route(async (_req: NextRequest, ctx) => {
   const auth = await requireApiAuth();
   const { id } = await ctx.params;
-  const post = getPostDetail(auth.workspace.id, id);
+  const post = await getPostDetail(auth.workspace.id, id);
   if (!post) throw new HttpError("Post not found.", 404, "not_found");
   return ok({ post });
 });
@@ -15,7 +15,7 @@ export const PATCH = route(async (req: NextRequest, ctx) => {
   const auth = await requireApiAuth();
   const { id } = await ctx.params;
   const input = await readJson(req, postInputSchema);
-  const result = savePost(auth, input, id);
+  const result = await savePost(auth, input, id);
   return ok({
     ok: true,
     postId: result.postId,
@@ -28,6 +28,6 @@ export const PATCH = route(async (req: NextRequest, ctx) => {
 export const DELETE = route(async (_req: NextRequest, ctx) => {
   const auth = await requireApiAuth();
   const { id } = await ctx.params;
-  deletePost(auth, id);
+  await deletePost(auth, id);
   return ok({ ok: true, message: "Post deleted." });
 });

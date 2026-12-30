@@ -33,7 +33,7 @@ export async function POST(req: NextRequest) {
         const workspaceId = session.metadata?.workspaceId ?? session.client_reference_id;
         if (workspaceId && session.subscription) {
           const subscription = await stripe.subscriptions.retrieve(String(session.subscription));
-          applyStripeSubscription(subscription, workspaceId);
+          await applyStripeSubscription(subscription, workspaceId);
         }
         break;
       }
@@ -41,20 +41,20 @@ export async function POST(req: NextRequest) {
       case "customer.subscription.updated": {
         const subscription = event.data.object as Stripe.Subscription;
         const workspaceId = await resolveWorkspaceId(stripe, subscription);
-        if (workspaceId) applyStripeSubscription(subscription, workspaceId);
+        if (workspaceId) await applyStripeSubscription(subscription, workspaceId);
         break;
       }
       case "customer.subscription.deleted": {
         const subscription = event.data.object as Stripe.Subscription;
         const workspaceId = await resolveWorkspaceId(stripe, subscription);
-        if (workspaceId) downgradeWorkspace(workspaceId, subscription.id, "canceled");
+        if (workspaceId) await downgradeWorkspace(workspaceId, subscription.id, "canceled");
         break;
       }
       case "invoice.payment_failed": {
         const invoice = event.data.object as Stripe.Invoice;
         const customerId = typeof invoice.customer === "string" ? invoice.customer : invoice.customer?.id;
         if (customerId) {
-          run(`UPDATE subscriptions SET status = 'past_due', updated_at = ? WHERE stripe_customer_id = ?`, [nowIso(), customerId]);
+          await run(`UPDATE subscriptions SET status = 'past_due', updated_at = ? WHERE stripe_customer_id = ?`, [nowIso(), customerId]);
         }
         break;
       }
@@ -70,11 +70,11 @@ export async function POST(req: NextRequest) {
 
 async function resolveWorkspaceId(stripe: Stripe, subscription: Stripe.Subscription): Promise<string | null> {
   if (subscription.metadata?.workspaceId) return subscription.metadata.workspaceId;
-  const existing = get<{ workspace_id: string }>(`SELECT workspace_id FROM subscriptions WHERE stripe_subscription_id = ?`, [subscription.id]);
+  const existing = await get<{ workspace_id: string }>(`SELECT workspace_id FROM subscriptions WHERE stripe_subscription_id = ?`, [subscription.id]);
   if (existing) return existing.workspace_id;
   const customerId = typeof subscription.customer === "string" ? subscription.customer : subscription.customer?.id;
   if (customerId) {
-    const byCustomer = get<{ workspace_id: string }>(`SELECT workspace_id FROM subscriptions WHERE stripe_customer_id = ?`, [customerId]);
+    const byCustomer = await get<{ workspace_id: string }>(`SELECT workspace_id FROM subscriptions WHERE stripe_customer_id = ?`, [customerId]);
     if (byCustomer) return byCustomer.workspace_id;
   }
   return null;

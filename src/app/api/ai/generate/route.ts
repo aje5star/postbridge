@@ -20,7 +20,7 @@ export const POST = route(async (req: NextRequest) => {
   if (!limit.ok) return tooManyRequests(limit.retryAfterSeconds);
 
   const input = await readJson(req, schema);
-  const usage = getWorkspaceUsage(auth.workspace.id);
+  const usage = await getWorkspaceUsage(auth.workspace.id);
   if (!usage.plan.aiAssistant) {
     throw new HttpError("The AI assistant is available on the Pro plan. Upgrade in Billing to use it.", 402, "plan_limit");
   }
@@ -72,7 +72,7 @@ export const POST = route(async (req: NextRequest) => {
   const text = String(data?.choices?.[0]?.message?.content ?? "").trim();
   if (!text) throw new HttpError("The AI provider returned an empty response.", 502, "ai_empty");
 
-  run(`INSERT INTO usage_events (id, workspace_id, user_id, event_type, quantity, metadata) VALUES (?, ?, ?, 'ai_generate', 1, ?)`, [
+  await run(`INSERT INTO usage_events (id, workspace_id, user_id, event_type, quantity, metadata) VALUES (?, ?, ?, 'ai_generate', 1, ?)`, [
     newId("use"),
     auth.workspace.id,
     auth.user.id,

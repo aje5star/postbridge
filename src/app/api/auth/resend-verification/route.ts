@@ -11,7 +11,7 @@ export const POST = route(async (req: NextRequest) => {
   const limit = rateLimit(`resend:${ip}`, 5, 15 * 60 * 1000);
   if (!limit.ok) return tooManyRequests(limit.retryAfterSeconds);
   const { email } = await readJson(req, z.object({ email: emailSchema }));
-  const user = get<{ id: string; email_verified_at: string | null }>(`SELECT id, email_verified_at FROM users WHERE email = ?`, [email]);
+  const user = await get<{ id: string; email_verified_at: string | null }>(`SELECT id, email_verified_at FROM users WHERE email = ?`, [email]);
   const generic = { ok: true, message: "If the account exists and is not verified, a new verification link has been sent." } as Record<string, unknown>;
   if (!user || user.email_verified_at) return ok(generic);
   const byEmail = rateLimit(`resend:email:${email}`, 3, 15 * 60 * 1000);

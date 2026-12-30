@@ -1,8 +1,9 @@
 /**
  * PostBridge publishing worker.
- * Polls the destination publishing queue (publishing_jobs) and publishes due
- * posts. Run with `npm run worker`. This is the reliable server-side scheduler:
- * browser timers are never used for scheduling.
+ * Calls the server-side cron endpoint POST /api/cron/process with CRON_SECRET, so the
+ * publishing queue runs through the same HTTP path on every host (Workers, containers, VMs).
+ * Run with `npm run worker` for a local or self-hosted server, or point any external
+ * scheduler at <APP_URL>/api/cron/process with the CRON_SECRET bearer token.
  */
 import path from "node:path";
 
@@ -13,24 +14,35 @@ try {
 }
 
 const POLL_MS = Number(process.env.WORKER_POLL_MS || 5000);
-const BATCH = Number(process.env.WORKER_BATCH || 25);
+const BASE = (process.env.WORKER_BASE_URL || process.env.APP_URL || "http://localhost:3000").replace(/\/$/, "");
+const SECRET = process.env.CRON_SECRET || "";
 
 async function main() {
-  const { processDueJobs } = await import("../src/lib/publishing/engine");
-  const workerId = `worker-${process.pid}`;
+  if (!SECRET) {
+    console.error("[worker] CRON_SECRET is not set. Add it to the environment first.");
+    process.exit(1);
+  }
   let running = true;
   const stop = () => {
     running = false;
-    console.log(`[worker] ${workerId} stopping...`);
+    console.log("[worker] stopping...");
   };
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
-  console.log(`[worker] ${workerId} started. Polling every ${POLL_MS} ms, batch ${BATCH}.`);
+  console.log(`[worker] calling ${BASE}/api/cron/process every ${POLL_MS} ms`);
   while (running) {
     try {
-      const summary = await processDueJobs({ limit: BATCH, workerId });
-      if (summary.processed > 0) {
-        console.log(`[worker] ${new Date().toISOString()} ${JSON.stringify(summary)}`);
+      const res = await fetch(`${BASE}/api/cron/process`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${SECRET}` },
+      });
+      if (res.ok) {
+        const summary = await res.json().catch(() => null);
+        if (summary?.processed > 0) {
+          console.log(`[worker] ${new Date().toISOString()} ${JSON.stringify(summary)}`);
+        }
+      } else {
+        console.error(`[worker] cron endpoint returned ${res.status}`);
       }
     } catch (e) {
       console.error("[worker] poll failed:", e);

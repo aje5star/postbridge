@@ -7,10 +7,11 @@ try {
 }
 
 async function main() {
-  const { getDb, all, dataDir } = await import("../src/lib/db");
-  getDb();
-  const tables = all<{ name: string }>(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`);
-  console.log(`Database ready in ${dataDir()}. Tables (${tables.length}): ${tables.map((t) => t.name).join(", ")}`);
+  const { ensureDb, all, dataDir, isCloudRuntime } = await import("../src/lib/db");
+  await ensureDb();
+  const tables = await all<{ name: string }>(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`);
+  const where = isCloudRuntime() ? "Cloudflare D1 binding DB" : dataDir();
+  console.log(`Database ready in ${where}. Tables (${tables.length}): ${tables.map((t) => t.name).join(", ")}`);
 }
 
 main().catch((e) => {

@@ -5,14 +5,14 @@ import { get } from "@/lib/db";
 
 export const GET = route(async (_req: NextRequest) => {
   const auth = await requireApiAuth();
-  const usage = getWorkspaceUsage(auth.workspace.id);
-  const subscription = get<any>(
+  const usage = await getWorkspaceUsage(auth.workspace.id);
+  const subscription = await get<any>(
     `SELECT plan, status, stripe_customer_id, stripe_subscription_id, billing_interval, current_period_start, current_period_end, cancel_at_period_end
        FROM subscriptions WHERE workspace_id = ?`,
     [auth.workspace.id]
   );
   return ok({
-    plans: getAllPlans(),
+    plans: await getAllPlans(),
     planKey: usage.planKey,
     workspace: { id: auth.workspace.id, name: auth.workspace.name, plan: auth.workspace.plan },
     usage,

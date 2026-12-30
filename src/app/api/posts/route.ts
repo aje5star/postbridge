@@ -26,7 +26,7 @@ export const GET = route(async (req: NextRequest) => {
     default:
       statuses = undefined;
   }
-  const posts = listPosts(auth.workspace.id, { statuses, destinationStatus, search: q || undefined, limit: 150 });
+  const posts = await listPosts(auth.workspace.id, { statuses, destinationStatus, search: q || undefined, limit: 150 });
   // A post shows in the view when it matches post-level (drafts) or destination-level (published/scheduled/failed) filters.
   const filtered =
     view === "scheduled"
@@ -46,7 +46,7 @@ export const POST = route(async (req: NextRequest) => {
   const limit = rateLimit(`post-write:${auth.user.id}`, 120, 60 * 1000);
   if (!limit.ok) return tooManyRequests(limit.retryAfterSeconds);
   const input = await readJson(req, postInputSchema);
-  const result = savePost(auth, input);
+  const result = await savePost(auth, input);
   const ip = requestIp(req);
   void ip;
   return ok(

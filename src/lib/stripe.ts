@@ -27,7 +27,7 @@ export function isProPrice(priceId: string | null | undefined): boolean {
 }
 
 /** Applies a Stripe subscription's state to the workspace (plan + subscription row). */
-export function applyStripeSubscription(subscription: Stripe.Subscription, workspaceId: string) {
+export async function applyStripeSubscription(subscription: Stripe.Subscription, workspaceId: string) {
   const item = subscription.items.data[0];
   const priceId = item?.price?.id ?? null;
   const activeStatuses = ["active", "trialing"];
@@ -37,7 +37,7 @@ export function applyStripeSubscription(subscription: Stripe.Subscription, works
   const periodEnd = (subscription as any).current_period_end ? new Date((subscription as any).current_period_end * 1000).toISOString() : null;
   const customerId = typeof subscription.customer === "string" ? subscription.customer : subscription.customer?.id ?? null;
 
-  run(
+  await run(
     `INSERT INTO subscriptions (id, workspace_id, plan, status, stripe_customer_id, stripe_subscription_id, stripe_price_id, billing_interval, current_period_start, current_period_end, cancel_at_period_end, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(workspace_id) DO UPDATE SET plan = excluded.plan, status = excluded.status, stripe_customer_id = excluded.stripe_customer_id,
@@ -58,14 +58,14 @@ export function applyStripeSubscription(subscription: Stripe.Subscription, works
       nowIso(),
     ]
   );
-  run(`UPDATE workspaces SET plan = ?, updated_at = ? WHERE id = ?`, [plan, nowIso(), workspaceId]);
-  const owner = get<{ owner_id: string }>(`SELECT owner_id FROM workspaces WHERE id = ?`, [workspaceId]);
-  logAudit({ workspaceId, userId: owner?.owner_id ?? null, action: "billing.subscription_synced", entityType: "subscription", entityId: subscription.id, metadata: { plan, status: subscription.status } });
+  await run(`UPDATE workspaces SET plan = ?, updated_at = ? WHERE id = ?`, [plan, nowIso(), workspaceId]);
+  const owner = await get<{ owner_id: string }>(`SELECT owner_id FROM workspaces WHERE id = ?`, [workspaceId]);
+  await logAudit({ workspaceId, userId: owner?.owner_id ?? null, action: "billing.subscription_synced", entityType: "subscription", entityId: subscription.id, metadata: { plan, status: subscription.status } });
 }
 
-export function downgradeWorkspace(workspaceId: string, stripeSubscriptionId: string | null, status = "canceled") {
-  run(`UPDATE subscriptions SET plan = 'free', status = ?, cancel_at_period_end = 0, updated_at = ? WHERE workspace_id = ?`, [status, nowIso(), workspaceId]);
-  run(`UPDATE workspaces SET plan = 'free', updated_at = ? WHERE id = ?`, [nowIso(), workspaceId]);
-  const owner = get<{ owner_id: string }>(`SELECT owner_id FROM workspaces WHERE id = ?`, [workspaceId]);
-  logAudit({ workspaceId, userId: owner?.owner_id ?? null, action: "billing.subscription_ended", entityType: "subscription", entityId: stripeSubscriptionId ?? undefined });
+export async function downgradeWorkspace(workspaceId: string, stripeSubscriptionId: string | null, status = "canceled") {
+  await run(`UPDATE subscriptions SET plan = 'free', status = ?, cancel_at_period_end = 0, updated_at = ? WHERE workspace_id = ?`, [status, nowIso(), workspaceId]);
+  await run(`UPDATE workspaces SET plan = 'free', updated_at = ? WHERE id = ?`, [nowIso(), workspaceId]);
+  const owner = await get<{ owner_id: string }>(`SELECT owner_id FROM workspaces WHERE id = ?`, [workspaceId]);
+  await logAudit({ workspaceId, userId: owner?.owner_id ?? null, action: "billing.subscription_ended", entityType: "subscription", entityId: stripeSubscriptionId ?? undefined });
 }

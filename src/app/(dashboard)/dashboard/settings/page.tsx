@@ -6,7 +6,7 @@ export const metadata = { title: "Settings" };
 
 export default async function SettingsPage() {
   const auth = await requireAuth("/dashboard/settings");
-  const usage = getWorkspaceUsage(auth.workspace.id);
+  const usage = await getWorkspaceUsage(auth.workspace.id);
   return (
     <SettingsClient
       user={{ email: auth.user.email, createdAt: auth.user.created_at }}

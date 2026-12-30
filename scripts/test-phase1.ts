@@ -93,7 +93,7 @@ async function main() {
 
   const db = await import("../src/lib/db");
   const { saveConnectedAccount } = await import("../src/lib/social");
-  db.getDb();
+  await db.ensureDb();
 
   const A = new Client();
   const B = new Client();
@@ -116,9 +116,9 @@ async function main() {
   check("1g. Wrong password is rejected (401)", badLogin.status === 401);
   const loginA = await A.req("POST", "/api/auth/login", { email: emailA, password: passA });
   check("1h. Verified user can log in and receives a session cookie", loginA.status === 200 && A.cookies.has("pb_session"), `${loginA.status}`);
-  const meA = db.get<{ id: string }>(`SELECT id FROM users WHERE email = ?`, [emailA]);
+  const meA = await db.get<{ id: string }>(`SELECT id FROM users WHERE email = ?`, [emailA]);
   const userAId = meA!.id;
-  const wsA = db.all<{ id: string; name: string; owner_id: string }>(`SELECT id, name, owner_id FROM workspaces WHERE owner_id = ?`, [userAId]);
+  const wsA = await db.all<{ id: string; name: string; owner_id: string }>(`SELECT id, name, owner_id FROM workspaces WHERE owner_id = ?`, [userAId]);
   check("3. A private workspace is created for the new user automatically", wsA.length === 1 && wsA[0].name === "Alice Studio" && wsA[0].owner_id === userAId, JSON.stringify(wsA));
 
   /* ---------------- 2. Logout ---------------- */
@@ -146,7 +146,7 @@ async function main() {
   const secondFree = await A.req("POST", "/api/workspaces", { name: "Blocked Studio" });
   check("4a. Free plan blocks a second workspace with a clear plan_limit error (402)", secondFree.status === 402 && secondFree.json?.code === "plan_limit", `${secondFree.status} ${secondFree.text.slice(0, 140)}`);
   // Promote Alice to admin + Pro through the data layer / admin API (no self-service path exists for this).
-  db.run(`UPDATE profiles SET role = 'admin' WHERE user_id = ?`, [userAId]);
+  await db.run(`UPDATE profiles SET role = 'admin' WHERE user_id = ?`, [userAId]);
   const proUpgrade = await A.req("PATCH", `/api/admin/users/${userAId}`, { plan: "pro" });
   check("4b. Admin can change a workspace plan (Pro)", proUpgrade.status === 200, `${proUpgrade.status} ${proUpgrade.text.slice(0, 140)}`);
   const secondPro = await A.req("POST", "/api/workspaces", { name: "Second Studio" });
@@ -169,20 +169,20 @@ async function main() {
   const loginB = await B.req("POST", "/api/auth/login", { email: `pb.bob.${stamp}@example.test`, password: "Postbridge123" });
   check("5. Second user can register, verify and log in", loginB.status === 200 && B.cookies.has("pb_session"), `${loginB.status} ${regB.text.slice(0, 120)}`);
   const dashB = await B.req("GET", "/api/dashboard");
-  const userBId = db.get<{ id: string }>(`SELECT id FROM users WHERE email = ?`, [`pb.bob.${stamp}@example.test`])!.id;
-  const wsB = db.get<{ id: string }>(`SELECT id FROM workspaces WHERE owner_id = ?`, [userBId])!;
+  const userBId = (await db.get<{ id: string }>(`SELECT id FROM users WHERE email = ?`, [`pb.bob.${stamp}@example.test`]))!.id;
+  const wsB = (await db.get<{ id: string }>(`SELECT id FROM workspaces WHERE owner_id = ?`, [userBId]))!;
   check("5b. Second user sees only their own private workspace", dashB.json?.workspace?.name === "Bob Workspace" && dashB.json?.workspace?.id !== wsA[0].id);
 
   /* ---------------- 6. Social account fixtures (no fake OAuth) ---------------- */
   console.log("\n# Social account fixtures + media upload");
-  const tgA = saveConnectedAccount({
+  const tgA = await saveConnectedAccount({
     workspaceId: wsA[0].id,
     userId: userAId,
     platform: "telegram",
     tokens: { accessToken: "123456789:AA_invalid_token_for_acceptance_tests", refreshToken: null, expiresAt: null },
     profile: { externalId: "-1009999990001", name: "Alice Test Channel (fixture)", handle: "@alice_test_fixture", metadata: { chatId: "-1009999990001", chatType: "channel" } },
   });
-  const bskyA = saveConnectedAccount({
+  const bskyA = await saveConnectedAccount({
     workspaceId: wsA[0].id,
     userId: userAId,
     platform: "bluesky",
@@ -288,7 +288,7 @@ async function main() {
   const schedDetail = await A.req("GET", `/api/posts/${postId}`);
   const schedDests = schedDetail.json?.post?.destinations ?? [];
   check("10b. Every destination is stored as scheduled with the requested date/time", schedDests.length === 2 && schedDests.every((d: any) => d.status === "scheduled" && d.scheduled_for === whenIso), JSON.stringify(schedDests.map((d: any) => [d.status, d.scheduled_for])));
-  const jobs = db.all<any>(`SELECT j.status, j.run_at, j.idempotency_key, j.destination_id FROM publishing_jobs j JOIN post_destinations d ON d.id = j.destination_id WHERE d.post_id = ?`, [postId]);
+  const jobs = await db.all<any>(`SELECT j.status, j.run_at, j.idempotency_key, j.destination_id FROM publishing_jobs j JOIN post_destinations d ON d.id = j.destination_id WHERE d.post_id = ?`, [postId]);
   check("10c. One server-side job exists per destination, with the exact run time and idempotency key", jobs.length === 2 && jobs.every((j) => j.status === "scheduled" && j.run_at === whenIso && j.idempotency_key.startsWith("job_")), JSON.stringify(jobs.map((j) => [j.status, j.run_at])));
   const cronUnauthorized = await new Client().req("GET", "/api/cron/process");
   check("10d. Worker endpoint rejects requests without the secret (401)", cronUnauthorized.status === 401, `${cronUnauthorized.status}`);
@@ -306,9 +306,9 @@ async function main() {
   const finished = await pollDestination(A, publishPostId, (d) => ["published", "failed"].includes(d.status), 40000);
   const dest = finished?.destinations?.[0];
   check("11b. Invalid platform token ends as Failed with the provider's error — never as Published", dest?.status === "failed" && !dest?.external_post_id && Boolean(dest?.error_message), JSON.stringify(dest));
-  const attempts = db.all<any>(`SELECT status, error_message, attempt_number FROM publishing_attempts WHERE destination_id = ?`, [dest?.id]);
+  const attempts = await db.all<any>(`SELECT status, error_message, attempt_number FROM publishing_attempts WHERE destination_id = ?`, [dest?.id]);
   check("11c. Publishing attempts are logged separately", attempts.length >= 1 && attempts.some((a) => a.status === "failed") && Boolean(attempts[0].error_message), JSON.stringify(attempts));
-  const usageEvents = db.all<any>(`SELECT event_type FROM usage_events WHERE workspace_id = ? AND event_type = 'publish'`, [wsA[0].id]);
+  const usageEvents = await db.all<any>(`SELECT event_type FROM usage_events WHERE workspace_id = ? AND event_type = 'publish'`, [wsA[0].id]);
   check("11d. Failed publishes are not counted as publishing actions", usageEvents.length === 0, JSON.stringify(usageEvents));
   check("11e. Parent post is marked failed when all destinations failed", finished?.status === "failed", finished?.status);
 
@@ -372,7 +372,7 @@ async function main() {
   check("14b. AI endpoint reports ai_not_configured honestly instead of faking output", ai.status === 503 && ai.json?.code === "ai_not_configured", `${ai.status} ${ai.text.slice(0, 140)}`);
   const cancel = await A.req("POST", `/api/posts/${postId}/cancel`);
   const afterCancel = await A.req("GET", `/api/posts/${postId}`);
-  const cancelledJobs = db.all<any>(`SELECT j.status AS status FROM publishing_jobs j JOIN post_destinations d ON d.id = j.destination_id WHERE d.post_id = ?`, [postId]);
+  const cancelledJobs = await db.all<any>(`SELECT j.status AS status FROM publishing_jobs j JOIN post_destinations d ON d.id = j.destination_id WHERE d.post_id = ?`, [postId]);
   check("14c. Cancelling a schedule returns destinations to draft and cancels the queued jobs", cancel.status === 200 && afterCancel.json?.post?.status === "draft" && afterCancel.json.post.destinations.every((d: any) => d.status === "draft") && cancelledJobs.every((j) => j.status === "cancelled"), `${cancel.status} ${JSON.stringify(cancelledJobs)}`);
 
   /* ---------------- 15. Account deletion ---------------- */
@@ -381,10 +381,10 @@ async function main() {
   check("15. User can delete their own account with password confirmation", delB.status === 200, `${delB.status} ${delB.text.slice(0, 140)}`);
   const loginBAfter = await new Client().req("POST", "/api/auth/login", { email: `pb.bob.${stamp}@example.test`, password: "Postbridge123" });
   check("15b. Deleted account can no longer log in", loginBAfter.status === 401, `${loginBAfter.status}`);
-  check("15c. Deleted user's workspace data was removed", !db.get(`SELECT id FROM workspaces WHERE owner_id = ?`, [userBId]));
+  check("15c. Deleted user's workspace data was removed", !(await db.get(`SELECT id FROM workspaces WHERE owner_id = ?`, [userBId])));
   const delA = await A.req("DELETE", "/api/account", { password: passA2, confirm: "DELETE" });
   check("15d. Cleanup: first test account deleted", delA.status === 200, `${delA.status} ${delA.text.slice(0, 140)}`);
-  db.run(`DELETE FROM contact_messages WHERE subject = 'Acceptance test'`);
+  await db.run(`DELETE FROM contact_messages WHERE subject = 'Acceptance test'`);
 
   /* ---------------- summary ---------------- */
   const failed = results.filter((r) => !r.ok);

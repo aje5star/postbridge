@@ -7,7 +7,7 @@ export const GET = route(async (req: NextRequest) => {
   const admin = await requireApiAdmin();
   const q = (req.nextUrl.searchParams.get("q") ?? "").trim().slice(0, 80);
   const like = `%${q}%`;
-  const users = all<any>(
+  const users = await all<any>(
     `SELECT u.id, u.email, u.email_verified_at, u.last_login_at, u.created_at,
             p.full_name, p.role, p.theme,
             (SELECT w.id FROM workspaces w WHERE w.owner_id = u.id ORDER BY w.created_at ASC LIMIT 1) AS workspace_id,
@@ -21,16 +21,21 @@ export const GET = route(async (req: NextRequest) => {
       ORDER BY u.created_at DESC LIMIT 200`,
     q ? [like, like] : []
   );
-  const stats = {
-    totalUsers: Number(get<{ c: number }>(`SELECT COUNT(*) AS c FROM users`)?.c ?? 0),
-    verifiedUsers: Number(get<{ c: number }>(`SELECT COUNT(*) AS c FROM users WHERE email_verified_at IS NOT NULL`)?.c ?? 0),
-    proWorkspaces: Number(get<{ c: number }>(`SELECT COUNT(*) AS c FROM workspaces WHERE plan = 'pro'`)?.c ?? 0),
-    workspaces: Number(get<{ c: number }>(`SELECT COUNT(*) AS c FROM workspaces`)?.c ?? 0),
-    posts: Number(get<{ c: number }>(`SELECT COUNT(*) AS c FROM posts`)?.c ?? 0),
-    published: Number(get<{ c: number }>(`SELECT COUNT(*) AS c FROM post_destinations WHERE status = 'published'`)?.c ?? 0),
-    failed: Number(get<{ c: number }>(`SELECT COUNT(*) AS c FROM post_destinations WHERE status = 'failed'`)?.c ?? 0),
-    activeSubscriptions: Number(get<{ c: number }>(`SELECT COUNT(*) AS c FROM subscriptions WHERE plan = 'pro' AND status IN ('active','trialing')`)?.c ?? 0),
-  };
+  const count = async (sql: string, params: unknown[] = []) => Number((await get<{ c: number }>(sql, params))?.c ?? 0);
+  const [totalUsers, verifiedUsers, proWorkspaces, workspaces, posts, published, failed, activeSubscriptions] = await Promise.all([
+    count(`SELECT COUNT(*) AS c FROM users`),
+    count(`SELECT COUNT(*) AS c FROM users WHERE email_verified_at IS NOT NULL`),
+    count(`SELECT COUNT(*) AS c FROM workspaces WHERE plan = 'pro'`),
+    count(`SELECT COUNT(*) AS c FROM workspaces`),
+    count(`SELECT COUNT(*) AS c FROM posts`),
+    count(`SELECT COUNT(*) AS c FROM post_destinations WHERE status = 'published'`),
+    count(`SELECT COUNT(*) AS c FROM post_destinations WHERE status = 'failed'`),
+    count(`SELECT COUNT(*) AS c FROM subscriptions WHERE plan = 'pro' AND status IN ('active','trialing')`),
+  ]);
+  const stats = { totalUsers, verifiedUsers, proWorkspaces, workspaces, posts, published, failed, activeSubscriptions };
   void admin;
+  void rateLimit;
+  void tooManyRequests;
+  void HttpError;
   return ok({ users, stats });
 });

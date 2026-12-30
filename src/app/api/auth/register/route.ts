@@ -14,20 +14,20 @@ export const POST = route(async (req: NextRequest) => {
   const input = await readJson(req, registerSchema);
   if (input.website) throw new HttpError("Registration rejected.", 400, "spam");
 
-  const { userId, workspace } = createUserAccount({
+  const { userId, workspace } = await createUserAccount({
     fullName: input.fullName,
     email: input.email,
     password: input.password,
     workspaceName: input.workspaceName,
   });
   const verification = await issueEmailVerification(userId, input.email);
-  logAudit({ workspaceId: workspace.id, userId, action: "auth.registered", entityType: "user", entityId: userId, ip });
-  run(`INSERT INTO notifications (id, user_id, workspace_id, type, title, body, link) VALUES (?, ?, ?, 'account', 'Registration complete', 'Verify your email to activate your account.', '/login')`, [
+  await logAudit({ workspaceId: workspace.id, userId, action: "auth.registered", entityType: "user", entityId: userId, ip });
+  await run(`INSERT INTO notifications (id, user_id, workspace_id, type, title, body, link) VALUES (?, ?, ?, 'account', 'Registration complete', 'Verify your email to activate your account.', '/login')`, [
     `ntf_${userId}_reg`,
     userId,
     workspace.id,
   ]);
-  run(`UPDATE users SET updated_at = ? WHERE id = ?`, [nowIso(), userId]);
+  await run(`UPDATE users SET updated_at = ? WHERE id = ?`, [nowIso(), userId]);
 
   return ok({
     ok: true,

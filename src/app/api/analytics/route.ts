@@ -8,10 +8,10 @@ import { platformLabel } from "@/lib/platforms";
 export const GET = route(async (_req: NextRequest) => {
   const auth = await requireApiAuth();
   const ws = auth.workspace.id;
-  const usage = getWorkspaceUsage(ws);
+  const usage = await getWorkspaceUsage(ws);
   const advanced = usage.plan.advancedAnalytics;
 
-  const byPlatform = all<any>(
+  const byPlatform = (await all<any>(
     `SELECT platform,
             SUM(CASE WHEN status = 'published' THEN 1 ELSE 0 END) AS published,
             SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed,
@@ -19,7 +19,7 @@ export const GET = route(async (_req: NextRequest) => {
             SUM(CASE WHEN status = 'draft' THEN 1 ELSE 0 END) AS drafts
        FROM post_destinations WHERE workspace_id = ? GROUP BY platform ORDER BY published DESC`,
     [ws]
-  ).map((r) => ({
+  )).map((r) => ({
     platform: r.platform,
     name: platformLabel(r.platform),
     published: Number(r.published ?? 0),
@@ -28,7 +28,7 @@ export const GET = route(async (_req: NextRequest) => {
     drafts: Number(r.drafts ?? 0),
   }));
 
-  const totals = get<any>(
+  const totals = await get<any>(
     `SELECT COUNT(*) AS total,
             SUM(CASE WHEN status = 'published' THEN 1 ELSE 0 END) AS published,
             SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed
@@ -37,7 +37,7 @@ export const GET = route(async (_req: NextRequest) => {
   );
 
   const days = advanced ? 30 : 7;
-  const daily = all<any>(
+  const daily = (await all<any>(
     `SELECT substr(COALESCE(published_at, updated_at), 1, 10) AS day,
             SUM(CASE WHEN status = 'published' THEN 1 ELSE 0 END) AS published,
             SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed
@@ -45,17 +45,17 @@ export const GET = route(async (_req: NextRequest) => {
       WHERE workspace_id = ? AND COALESCE(published_at, updated_at) >= ?
       GROUP BY day ORDER BY day ASC`,
     [ws, new Date(Date.now() - days * 86400000).toISOString()]
-  ).map((r) => ({ day: r.day, published: Number(r.published ?? 0), failed: Number(r.failed ?? 0) }));
+  )).map((r) => ({ day: r.day, published: Number(r.published ?? 0), failed: Number(r.failed ?? 0) }));
 
   const bestHours = advanced
-    ? all<any>(
+    ? (await all<any>(
         `SELECT substr(published_at, 12, 2) AS hour, COUNT(*) AS c FROM post_destinations
           WHERE workspace_id = ? AND status = 'published' AND published_at IS NOT NULL GROUP BY hour ORDER BY c DESC LIMIT 3`,
         [ws]
-      ).map((r) => ({ hour: Number(r.hour), count: Number(r.c) }))
+      )).map((r) => ({ hour: Number(r.hour), count: Number(r.c) }))
     : [];
 
-  const attempts = all<any>(
+  const attempts = await all<any>(
     `SELECT a.id, a.destination_id, a.attempt_number, a.status, a.error_message, a.started_at, a.finished_at, a.duration_ms, d.platform, s.account_name
        FROM publishing_attempts a
        LEFT JOIN post_destinations d ON d.id = a.destination_id

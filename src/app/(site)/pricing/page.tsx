@@ -13,8 +13,8 @@ const FAQ = [
   { q: "Is there a free trial for Pro?", a: "The Free plan is free forever. Pro billing is enabled once payments are configured on this server, and no charge is made before that." },
 ];
 
-export default function PricingPage() {
-  const plans = getAllPlans();
+export default async function PricingPage() {
+  const plans = await getAllPlans();
   return (
     <div>
       <section className="relative overflow-hidden">

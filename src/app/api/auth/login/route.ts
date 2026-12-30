@@ -16,9 +16,9 @@ export const POST = route(async (req: NextRequest) => {
   const byEmail = rateLimit(`login:email:${input.email}`, 10, 15 * 60 * 1000);
   if (!byEmail.ok) return tooManyRequests(byEmail.retryAfterSeconds);
 
-  const result = authenticate(input.email, input.password);
+  const result = await authenticate(input.email, input.password);
   if (!result.ok) {
-    logAudit({ action: "auth.login_failed", entityType: "user", metadata: { email: input.email, reason: result.reason }, ip });
+    await logAudit({ action: "auth.login_failed", entityType: "user", metadata: { email: input.email, reason: result.reason }, ip });
     if (result.reason === "unverified") {
       return ok({ error: "Verify your email address before logging in. You can request a new verification link.", code: "email_not_verified" }, 403);
     }
@@ -27,8 +27,8 @@ export const POST = route(async (req: NextRequest) => {
 
   const meta = await requestMeta();
   await createSession(result.userId, { userAgent: meta.userAgent, ip });
-  run(`UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ?`, [nowIso(), nowIso(), result.userId]);
-  logAudit({ userId: result.userId, action: "auth.logged_in", entityType: "user", entityId: result.userId, ip });
+  await run(`UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ?`, [nowIso(), nowIso(), result.userId]);
+  await logAudit({ userId: result.userId, action: "auth.logged_in", entityType: "user", entityId: result.userId, ip });
 
   return ok({ ok: true, redirectTo: "/dashboard" });
 });
