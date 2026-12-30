@@ -1,6 +1,6 @@
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { all, get, run, nowIso, parseJson } from "../db";
-import { decryptToken, encryptToken, newId } from "../crypto";
+import { decryptToken, encryptToken, newId, redactSensitive } from "../crypto";
 import { getAdapter } from "../publishers/registry";
 import { PlatformError, type ConnectedAccount, type MediaInput, type PostContent } from "../publishers/types";
 import { isPlatformId, type PlatformId } from "../platforms";
@@ -94,7 +94,7 @@ export async function ensureFreshToken(adapter: PublisherAdapter, account: Conne
     };
   } catch (e: any) {
     await run(`UPDATE social_accounts SET status = 'needs_reauth', status_error = ?, updated_at = ? WHERE id = ?`, [
-      `Token refresh failed: ${e?.message ?? "unknown error"}`.slice(0, 500),
+      redactSensitive(`Token refresh failed: ${e?.message ?? "unknown error"}`).slice(0, 500),
       nowIso(),
       account.id,
     ]);
@@ -262,7 +262,8 @@ async function processJob(job: JobRow, workerId: string): Promise<"published" | 
   await run(`UPDATE post_destinations SET status = 'processing', updated_at = ? WHERE id = ?`, [nowIso(), destination.id]);
   await run(`UPDATE posts SET status = 'publishing', updated_at = ? WHERE id = ?`, [nowIso(), post.id]);
 
-  const attemptFailed = async (message: string, retryable: boolean, code?: string): Promise<"failed" | "retried"> => {
+  const attemptFailed = async (rawMessage: string, retryable: boolean, code?: string): Promise<"failed" | "retried"> => {
+    const message = redactSensitive(rawMessage);
     const finished = nowIso();
     const duration = new Date(finished).getTime() - new Date(startedAt).getTime();
     await run(

@@ -1,5 +1,5 @@
 import { all, get, run, nowIso, parseJson } from "./db";
-import { encryptToken, newId, randomToken, sha256, decryptToken } from "./crypto";
+import { encryptToken, newId, randomToken, sha256, decryptToken, redactSensitive } from "./crypto";
 import { HttpError } from "./http";
 import { getAdapter } from "./publishers/registry";
 import type { AccountProfile, AccountTokens } from "./publishers/types";
@@ -176,7 +176,7 @@ export async function disconnectSocialAccount(params: { workspaceId: string; use
   try {
     await adapter.disconnectAccount(connected);
   } catch (e) {
-    console.warn("[social] provider revoke failed (continuing with local disconnect)", e);
+    console.warn("[social] provider revoke failed (continuing with local disconnect)", redactSensitive(String((e as any)?.message ?? e)).slice(0, 300));
   }
   const now = nowIso();
   await run(

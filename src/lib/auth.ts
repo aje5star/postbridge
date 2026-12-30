@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import { cache } from "react";
 import { all, get, run, nowIso } from "./db";
 import { newId, randomToken, sha256 } from "./crypto";
+import { settleWorkspacePlan } from "./early-access";
 
 export const SESSION_COOKIE = "pb_session";
 export const WORKSPACE_COOKIE = "pb_workspace";
@@ -136,6 +137,14 @@ export const getAuth = cache(async (): Promise<AuthContext | null> => {
   const requestedWs = store.get(WORKSPACE_COOKIE)?.value ?? null;
   const ws = await activeWorkspaceFor(user.id, requestedWs);
   if (!ws) return null;
+
+  // An ended free Pro period moves the workspace back to Free before the plan is used.
+  const effectivePlan = await settleWorkspacePlan(ws.current.id, ws.current.plan);
+  if (effectivePlan !== ws.current.plan) {
+    ws.current.plan = effectivePlan;
+    const listed = ws.workspaces.find((w) => w.id === ws.current.id);
+    if (listed) listed.plan = effectivePlan;
+  }
 
   await run(`UPDATE sessions SET last_seen_at = ? WHERE id = ?`, [nowIso(), session.id]);
 

@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { route, ok, requireApiAuth } from "@/lib/http";
 import { getAllPlans, getWorkspaceUsage } from "@/lib/entitlements";
+import { earlyAccessStatus } from "@/lib/early-access";
 import { get } from "@/lib/db";
 
 export const GET = route(async (_req: NextRequest) => {
@@ -14,6 +15,7 @@ export const GET = route(async (_req: NextRequest) => {
   return ok({
     plans: await getAllPlans(),
     planKey: usage.planKey,
+    earlyAccess: await earlyAccessStatus(),
     workspace: { id: auth.workspace.id, name: auth.workspace.name, plan: auth.workspace.plan },
     usage,
     subscription: subscription

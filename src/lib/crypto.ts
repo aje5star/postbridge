@@ -95,6 +95,18 @@ export function decryptToken(payload: string): string {
   return dec.toString("utf8");
 }
 
+/** Removes token-like values and app secrets from text before it is stored in the database or written to logs. */
+export function redactSensitive(input: string): string {
+  let out = String(input ?? "");
+  for (const name of ["TOKEN_ENCRYPTION_KEY", "AUTH_SECRET", "CRON_SECRET"]) {
+    const value = process.env[name];
+    if (value && value.length >= 8) out = out.split(value).join("[redacted]");
+  }
+  out = out.replace(/((?:access_token|refresh_token|id_token|client_secret|code)=)([^&\s"'<>]+)/gi, "$1[redacted]");
+  out = out.replace(/Bearer\s+[A-Za-z0-9._~+\/-]+=*/gi, "Bearer [redacted]");
+  return out;
+}
+
 export function maskSecret(value: string | null | undefined): string {
   if (!value) return "";
   if (value.length <= 8) return "••••";

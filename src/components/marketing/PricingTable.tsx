@@ -20,7 +20,7 @@ const ROWS: { label: string; value: (p: PlanLimits) => string | boolean }[] = [
   { label: "Priority support", value: (p) => p.prioritySupport },
 ];
 
-export function PricingTable({ plans }: { plans: { free: PlanLimits; pro: PlanLimits } }) {
+export function PricingTable({ plans, earlyAccess }: { plans: { free: PlanLimits; pro: PlanLimits }; earlyAccess?: { limit: number; months: number; remaining: number } }) {
   const [yearly, setYearly] = useState(false);
   return (
     <div>
@@ -59,7 +59,11 @@ export function PricingTable({ plans }: { plans: { free: PlanLimits; pro: PlanLi
                 {pro ? "Start with Pro" : "Get Started Free"}
               </Link>
               <p className="mt-2 text-center text-xs" style={{ color: "var(--subtle)" }}>
-                {pro ? "Checkout is enabled once payments are configured on this server." : "No credit card needed."}
+                {pro
+                  ? earlyAccess && earlyAccess.remaining > 0
+                    ? `Free for the first ${earlyAccess.limit} accounts for ${earlyAccess.months} months.`
+                    : "Checkout is enabled once payments are configured on this server."
+                  : "No credit card needed."}
               </p>
             </div>
           );

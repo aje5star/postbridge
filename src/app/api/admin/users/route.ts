@@ -8,7 +8,7 @@ export const GET = route(async (req: NextRequest) => {
   const q = (req.nextUrl.searchParams.get("q") ?? "").trim().slice(0, 80);
   const like = `%${q}%`;
   const users = await all<any>(
-    `SELECT u.id, u.email, u.email_verified_at, u.last_login_at, u.created_at,
+    `SELECT u.id, u.email, u.email_verified_at, u.terms_accepted_at, u.last_login_at, u.created_at,
             p.full_name, p.role, p.theme,
             (SELECT w.id FROM workspaces w WHERE w.owner_id = u.id ORDER BY w.created_at ASC LIMIT 1) AS workspace_id,
             (SELECT w.name FROM workspaces w WHERE w.owner_id = u.id ORDER BY w.created_at ASC LIMIT 1) AS workspace_name,

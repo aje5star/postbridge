@@ -30,6 +30,10 @@ npm run worker                      # publishing worker (separate process, polls
 
 `.env.local` is git-ignored. `data/` is git-ignored.
 
+### Early access offer
+
+New accounts get the Pro plan free for 2 months while spots are open. The defaults are the first 100 accounts and 2 months (`EARLY_ACCESS_LIMIT`, `EARLY_ACCESS_MONTHS`). Set `EARLY_ACCESS_LIMIT=0` to turn the offer off (the acceptance tests expect the Free plan). When the 2 months end, the workspace moves back to the Free plan on its next request. No card and no Stripe keys are used for this offer.
+
 ## Optional configuration
 
 ### Email (SMTP)

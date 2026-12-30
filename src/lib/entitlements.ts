@@ -1,5 +1,6 @@
 import { all, get, parseJson, run, nowIso } from "./db";
 import { DEFAULT_PLANS, type PlanLimits } from "./defaults";
+import { settleWorkspacePlan } from "./early-access";
 
 export type PlanKey = "free" | "pro";
 
@@ -55,7 +56,8 @@ function monthBounds(now = new Date()) {
 
 export async function getWorkspaceUsage(workspaceId: string): Promise<WorkspaceUsage> {
   const ws = await get<{ plan: PlanKey; owner_id: string }>(`SELECT plan, owner_id FROM workspaces WHERE id = ?`, [workspaceId]);
-  const planKey: PlanKey = ws?.plan === "pro" ? "pro" : "free";
+  // An ended free Pro period moves the workspace back to Free here.
+  const planKey: PlanKey = ws?.plan === "pro" ? await settleWorkspacePlan(workspaceId, "pro") : "free";
   const plan = await getPlan(planKey);
   const { start, end } = monthBounds();
 

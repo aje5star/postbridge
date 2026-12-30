@@ -86,6 +86,7 @@ async function nodeDb(): Promise<DatabaseSync | null> {
         const db = new sqlite.DatabaseSync(file);
         db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
         db.exec(SCHEMA_SQL);
+        migrateNode(db);
         seedNode(db);
         return db;
       } catch (e) {
@@ -95,6 +96,13 @@ async function nodeDb(): Promise<DatabaseSync | null> {
     })();
   }
   return nodeDbPromise;
+}
+
+function migrateNode(db: DatabaseSync) {
+  const cols = db.prepare("PRAGMA table_info(users)").all() as { name: string }[];
+  if (!cols.some((c) => c.name === "terms_accepted_at")) {
+    db.exec("ALTER TABLE users ADD COLUMN terms_accepted_at TEXT");
+  }
 }
 
 function seedNode(db: DatabaseSync) {
@@ -125,6 +133,10 @@ async function initD1(db: D1Like) {
   if (!probe.results?.length) {
     const statements = splitSql(SCHEMA_SQL).map((sql) => db.prepare(sql));
     await db.batch(statements);
+  }
+  const cols = await db.prepare("PRAGMA table_info(users)").all<{ name: string }>();
+  if (!(cols.results ?? []).some((c) => c.name === "terms_accepted_at")) {
+    await db.prepare("ALTER TABLE users ADD COLUMN terms_accepted_at TEXT").run();
   }
   const ins = db.prepare("INSERT OR IGNORE INTO platform_settings (key, value, description) VALUES (?, ?, ?)");
   await db.batch([

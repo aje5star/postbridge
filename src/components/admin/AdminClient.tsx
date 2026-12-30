@@ -220,11 +220,12 @@ function UsersTab({ adminUserId, mode }: { adminUserId: string; mode: "all" }) {
       {error && <Alert kind="error">{error}</Alert>}
       {loading && !data ? <PageLoader label="Loading users" /> : !data ? null : (
         <div className="card overflow-x-auto scrollbar-thin">
-          <table className="w-full text-sm min-w-[900px]">
+          <table className="w-full text-sm min-w-[1040px]">
             <thead>
               <tr className="text-left text-xs uppercase tracking-wider" style={{ color: "var(--subtle)", background: "var(--surface-2)" }}>
                 <th className="px-4 py-3 font-semibold">User</th>
                 <th className="px-4 py-3 font-semibold">Verification</th>
+                <th className="px-4 py-3 font-semibold">Terms &amp; privacy accepted</th>
                 <th className="px-4 py-3 font-semibold">Role</th>
                 <th className="px-4 py-3 font-semibold">Workspace / plan</th>
                 <th className="px-4 py-3 font-semibold">Activity</th>
@@ -246,6 +247,9 @@ function UsersTab({ adminUserId, mode }: { adminUserId: string; mode: "all" }) {
                         <button type="button" className="btn btn-secondary btn-sm block" disabled={busy === u.id} onClick={() => patch(u.id, { verifyEmail: true }, "Email marked verified.")}>Mark verified</button>
                       </div>
                     )}
+                  </td>
+                  <td className="px-4 py-3 text-xs" style={{ color: "var(--muted)" }}>
+                    {u.terms_accepted_at ? new Date(u.terms_accepted_at).toLocaleString() : <span style={{ color: "var(--subtle)" }}>Not recorded</span>}
                   </td>
                   <td className="px-4 py-3"><StatusBadge status={u.role === "admin" ? "pro" : "free"} label={u.role === "admin" ? "Admin" : "User"} /></td>
                   <td className="px-4 py-3">
@@ -283,7 +287,7 @@ function UsersTab({ adminUserId, mode }: { adminUserId: string; mode: "all" }) {
                 </tr>
               ))}
               {data.users.length === 0 && (
-                <tr><td colSpan={6} className="px-4 py-8 text-center text-sm" style={{ color: "var(--muted)" }}>No users match your search.</td></tr>
+                <tr><td colSpan={7} className="px-4 py-8 text-center text-sm" style={{ color: "var(--muted)" }}>No users match your search.</td></tr>
               )}
             </tbody>
           </table>

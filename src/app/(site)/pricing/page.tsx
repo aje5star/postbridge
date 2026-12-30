@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { PricingTable } from "@/components/marketing/PricingTable";
 import { getAllPlans } from "@/lib/entitlements";
+import { earlyAccessStatus } from "@/lib/early-access";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Pricing" };
@@ -10,11 +11,12 @@ const FAQ = [
   { q: "What happens when I reach my monthly limit?", a: "New schedules and immediate publishes are blocked with a clear message until the next month starts or you upgrade. Drafts and editing keep working." },
   { q: "Can I cancel Pro at any time?", a: "Yes. Pro is a monthly or yearly subscription managed through Stripe. When it ends, the workspace returns to the Free limits and your data stays intact." },
   { q: "Do I need my own API keys?", a: "For the social networks, yes — the site operator configures the developer apps. For the AI assistant on Pro, the server uses an AI provider key configured by the operator." },
-  { q: "Is there a free trial for Pro?", a: "The Free plan is free forever. Pro billing is enabled once payments are configured on this server, and no charge is made before that." },
+  { q: "Is there a free trial for Pro?", a: "Yes. The first 100 accounts get the Pro plan free for 2 months, with no card and no payment. When the 2 months end, the workspace returns to the Free plan and your data stays intact. Pro billing is enabled once payments are configured on this server, and no charge is made before that." },
 ];
 
 export default async function PricingPage() {
   const plans = await getAllPlans();
+  const earlyAccess = await earlyAccessStatus();
   return (
     <div>
       <section className="relative overflow-hidden">
@@ -29,7 +31,11 @@ export default async function PricingPage() {
         </div>
       </section>
       <section className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 pb-16">
-        <PricingTable plans={plans} />
+        <div className="max-w-4xl mx-auto mb-8 card p-4 text-center text-sm" style={{ color: "var(--muted)" }}>
+          <strong style={{ color: "var(--fg)" }}>Early access:</strong> the first {earlyAccess.limit} accounts get the Pro plan free for {earlyAccess.months} months. No card is needed.{" "}
+          {earlyAccess.remaining > 0 ? `${earlyAccess.remaining} of ${earlyAccess.limit} spots are left.` : `All ${earlyAccess.limit} spots are taken.`}
+        </div>
+        <PricingTable plans={plans} earlyAccess={earlyAccess} />
       </section>
       <section className="mx-auto max-w-3xl px-4 sm:px-6 lg:px-8 pb-20">
         <h2 className="font-[family-name:var(--font-display)] text-2xl font-bold tracking-tight text-center mb-6">Pricing questions</h2>

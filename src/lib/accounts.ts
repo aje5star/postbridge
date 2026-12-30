@@ -5,6 +5,7 @@ import { appBaseUrl } from "./media";
 import { logAudit } from "./audit";
 import { HttpError } from "./http";
 import { getPlan } from "./entitlements";
+import { grantEarlyAccessIfAvailable, settleWorkspacePlan } from "./early-access";
 
 export function slugify(input: string): string {
   const base = input
@@ -43,11 +44,13 @@ export async function createUserAccount(input: { fullName: string; email: string
 
   const userId = newId("usr");
   const wsName = (input.workspaceName ?? "").trim() || `${input.fullName.split(" ")[0] || "Personal"}'s workspace`;
-  await run(`INSERT INTO users (id, email, password_hash) VALUES (?, ?, ?)`, [userId, email, hashPassword(input.password)]);
+  await run(`INSERT INTO users (id, email, password_hash, terms_accepted_at) VALUES (?, ?, ?, ?)`, [userId, email, hashPassword(input.password), nowIso()]);
   await run(`INSERT INTO profiles (id, user_id, full_name, role) VALUES (?, ?, ?, 'user')`, [userId, userId, input.fullName.trim()]);
   const workspace = await createWorkspaceForUser({ userId, name: wsName });
+  // Early access: the first 100 accounts get Pro free for 2 months.
+  const earlyAccess = await grantEarlyAccessIfAvailable(workspace.id);
 
-  return { userId, workspace };
+  return { userId, workspace, earlyAccess };
 }
 
 export async function issueEmailVerification(userId: string, email: string) {
@@ -134,10 +137,18 @@ export async function authenticate(email: string, password: string): Promise<{ o
 }
 
 export async function checkWorkspaceLimit(userId: string): Promise<{ ok: boolean; message?: string }> {
-  const workspaces = await all<{ plan: string }>(`SELECT plan FROM workspaces WHERE owner_id = ?`, [userId]);
+  const workspaces = await all<{ id: string; plan: string }>(`SELECT id, plan FROM workspaces WHERE owner_id = ?`, [userId]);
   const count = Number((await get<{ c: number }>(`SELECT COUNT(*) AS c FROM workspaces WHERE owner_id = ?`, [userId]))?.c ?? 0);
   // the limit comes from the highest plan the user owns (Pro unlocks more workspaces)
-  const planKey = workspaces.some((w) => w.plan === "pro") ? "pro" : "free";
+  let hasPro = false;
+  for (const w of workspaces) {
+    if (w.plan !== "pro") continue;
+    if ((await settleWorkspacePlan(w.id, "pro")) === "pro") {
+      hasPro = true;
+      break;
+    }
+  }
+  const planKey = hasPro ? "pro" : "free";
   const plan = await getPlan(planKey);
   if (count >= plan.maxWorkspaces) {
     return { ok: false, message: `Your ${plan.name} plan allows ${plan.maxWorkspaces} workspace${plan.maxWorkspaces === 1 ? "" : "s"}. Upgrade to Pro to create more.` };

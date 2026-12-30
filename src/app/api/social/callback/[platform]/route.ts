@@ -5,6 +5,7 @@ import { isPlatformId } from "@/lib/platforms";
 import { getAdapter } from "@/lib/publishers/registry";
 import { consumeOAuthState, saveConnectedAccount } from "@/lib/social";
 import { logAudit } from "@/lib/audit";
+import { redactSensitive } from "@/lib/crypto";
 
 function back(req: NextRequest, params: Record<string, string>) {
   const url = new URL("/dashboard/accounts", req.nextUrl.origin);
@@ -65,7 +66,7 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ platform: s
     await saveConnectedAccount({ workspaceId: st.workspaceId, userId: auth.user.id, platform, tokens, profile });
     return back(req, { connected: platform });
   } catch (e: any) {
-    const message = String(e?.message ?? "Connection failed.").slice(0, 220);
+    const message = redactSensitive(String(e?.message ?? "Connection failed.")).slice(0, 220);
     await logAudit({ workspaceId: st.workspaceId, userId: auth.user.id, action: "social.connect_failed", entityType: "social_account", metadata: { platform, error: message } });
     return back(req, { error: message });
   }

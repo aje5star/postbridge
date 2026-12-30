@@ -4,6 +4,7 @@ import { run, nowIso, parseJson } from "@/lib/db";
 import { getAdapter } from "@/lib/publishers/registry";
 import { toConnectedAccount, loadSocialAccount, ensureFreshToken } from "@/lib/publishing/engine";
 import { logAudit } from "@/lib/audit";
+import { redactSensitive } from "@/lib/crypto";
 import { rateLimit, tooManyRequests } from "@/lib/rate-limit";
 
 /** Re-validate a stored connection against the live platform API. */
@@ -32,15 +33,16 @@ export const POST = route(async (_req: NextRequest, ctx) => {
       await logAudit({ workspaceId: auth.workspace.id, userId: auth.user.id, action: "social.validated", entityType: "social_account", entityId: id, metadata: { ok: true } });
       return ok({ ok: true, status: "connected", message: "Connection is valid." });
     }
+    const resultError = redactSensitive(result.error ?? "Validation failed.");
     await run(`UPDATE social_accounts SET status = 'needs_reauth', status_error = ?, last_validated_at = ?, updated_at = ? WHERE id = ?`, [
-      (result.error ?? "Validation failed.").slice(0, 500),
+      resultError.slice(0, 500),
       now,
       now,
       id,
     ]);
-    return ok({ ok: false, status: "needs_reauth", message: result.error ?? "Validation failed." }, 200);
+    return ok({ ok: false, status: "needs_reauth", message: resultError }, 200);
   } catch (e: any) {
-    const message = String(e?.message ?? "Validation failed.").slice(0, 500);
+    const message = redactSensitive(String(e?.message ?? "Validation failed.")).slice(0, 500);
     await run(`UPDATE social_accounts SET status = 'error', status_error = ?, last_validated_at = ?, updated_at = ? WHERE id = ?`, [message, nowIso(), nowIso(), id]);
     return ok({ ok: false, status: "error", message }, 200);
   }

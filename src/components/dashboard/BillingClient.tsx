@@ -19,6 +19,7 @@ type BillingData = {
     aiGenerations: { used: number; limit: number };
   };
   subscription: { plan: string; status: string; interval: string | null; currentPeriodEnd: string | null; cancelAtPeriodEnd: boolean; hasCustomer: boolean; hasStripeSubscription: boolean } | null;
+  earlyAccess: { limit: number; months: number; used: number; remaining: number };
   billing: { configured: boolean; monthlyPriceSet: boolean; yearlyPriceSet: boolean; webhookSet: boolean; paymentsLive: boolean };
 };
 
@@ -109,6 +110,7 @@ function BillingInner() {
   const isPro = data.planKey === "pro";
   const plan = data.usage.plan;
   const priceShown = isPro ? data.plans.pro : data.plans.free;
+  const isEarlyAccess = data.subscription?.status === "trialing" && !data.subscription?.hasStripeSubscription;
 
   return (
     <div className="space-y-6">
@@ -118,6 +120,16 @@ function BillingInner() {
       </div>
 
       {notice && <Alert kind={notice.kind} onClose={() => setNotice(null)}>{notice.text}</Alert>}
+
+      {isEarlyAccess && data.subscription?.currentPeriodEnd ? (
+        <Alert kind="success" title="Early access: Pro is free for 2 months">
+          Your Pro plan is free until {new Date(data.subscription.currentPeriodEnd).toLocaleDateString()}. No card is needed and nothing is charged. After that date the workspace moves to the Free plan.
+        </Alert>
+      ) : !isPro && data.earlyAccess.remaining > 0 ? (
+        <Alert kind="info" title={`Early access: Pro is free for ${data.earlyAccess.months} months`}>
+          The first {data.earlyAccess.limit} accounts get the Pro plan free. {data.earlyAccess.remaining} of {data.earlyAccess.limit} spots are left.
+        </Alert>
+      ) : null}
 
       {!data.billing.configured && (
         <Alert kind="info" title="Payments are not enabled on this server yet">
@@ -153,7 +165,9 @@ function BillingInner() {
               </div>
               {data.subscription.currentPeriodEnd && (
                 <p className="mt-1.5 text-xs" style={{ color: "var(--muted)" }}>
-                  {data.subscription.cancelAtPeriodEnd ? "Ends" : "Renews"} on {new Date(data.subscription.currentPeriodEnd).toLocaleDateString()}
+                  {isEarlyAccess
+                    ? `Free until ${new Date(data.subscription.currentPeriodEnd).toLocaleDateString()}. After that the workspace moves to the Free plan.`
+                    : `${data.subscription.cancelAtPeriodEnd ? "Ends" : "Renews"} on ${new Date(data.subscription.currentPeriodEnd).toLocaleDateString()}`}
                 </p>
               )}
               {isPro && data.subscription.hasCustomer && data.billing.configured && (
@@ -161,7 +175,7 @@ function BillingInner() {
                   {busy === "portal" ? <Spinner /> : <ExternalLink size={13} />} Manage billing &amp; invoices
                 </button>
               )}
-              {!data.subscription.hasStripeSubscription && data.subscription.plan === "pro" && (
+              {!data.subscription.hasStripeSubscription && data.subscription.plan === "pro" && !isEarlyAccess && (
                 <p className="mt-2 text-xs" style={{ color: "var(--subtle)" }}>Pro was granted without a Stripe subscription (for example by an administrator).</p>
               )}
             </div>

@@ -3,7 +3,7 @@ import { route, ok, HttpError, requireApiAuth } from "@/lib/http";
 import { run, nowIso } from "@/lib/db";
 import { getAdapter } from "@/lib/publishers/registry";
 import { toConnectedAccount, loadSocialAccount } from "@/lib/publishing/engine";
-import { encryptToken } from "@/lib/crypto";
+import { encryptToken, redactSensitive } from "@/lib/crypto";
 import { logAudit } from "@/lib/audit";
 
 /** Refresh a token using the platform's refresh grant (where supported). */
@@ -27,7 +27,8 @@ export const POST = route(async (_req: NextRequest, ctx) => {
     await logAudit({ workspaceId: auth.workspace.id, userId: auth.user.id, action: "social.token_refreshed", entityType: "social_account", entityId: id, metadata: { platform: row.platform } });
     return ok({ ok: true, message: "Access token refreshed.", expiresAt: refreshed.expiresAt ?? null });
   } catch (e: any) {
-    await run(`UPDATE social_accounts SET status = 'needs_reauth', status_error = ?, updated_at = ? WHERE id = ?`, [String(e?.message ?? "Refresh failed.").slice(0, 500), nowIso(), id]);
-    return ok({ ok: false, code: e?.code ?? "refresh_failed", message: e?.message ?? "Token refresh failed." }, 200);
+    const message = redactSensitive(String(e?.message ?? "Refresh failed."));
+    await run(`UPDATE social_accounts SET status = 'needs_reauth', status_error = ?, updated_at = ? WHERE id = ?`, [message.slice(0, 500), nowIso(), id]);
+    return ok({ ok: false, code: e?.code ?? "refresh_failed", message }, 200);
   }
 });

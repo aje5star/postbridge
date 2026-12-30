@@ -20,7 +20,7 @@ export function RegisterForm({ defaultPlan }: { defaultPlan?: string }) {
   const [show, setShow] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [done, setDone] = useState<{ message: string; verificationPath: string | null; delivery: string; email: string } | null>(null);
+  const [done, setDone] = useState<{ message: string; verificationPath: string | null; delivery: string; email: string; promoEndsAt: string | null } | null>(null);
   const [verifying, setVerifying] = useState(false);
   const [verified, setVerified] = useState(false);
   const hints = passwordHints(form.password);
@@ -42,7 +42,7 @@ export function RegisterForm({ defaultPlan }: { defaultPlan?: string }) {
         return;
       }
       setLoading(false);
-      setDone({ message: data.message, verificationPath: data.verificationPath ?? null, delivery: data.emailDelivery, email: inputEmail(form.email) });
+      setDone({ message: data.message, verificationPath: data.verificationPath ?? null, delivery: data.emailDelivery, email: inputEmail(form.email), promoEndsAt: data.earlyAccess?.granted ? data.earlyAccess.endsAt ?? null : null });
     } catch {
       setError("Network error. Check your connection and try again.");
       setLoading(false);
@@ -82,6 +82,11 @@ export function RegisterForm({ defaultPlan }: { defaultPlan?: string }) {
           <MailCheck size={22} />
         </div>
         <h2 className="font-[family-name:var(--font-display)] text-2xl font-bold tracking-tight">Check your inbox</h2>
+        {done.promoEndsAt && (
+          <Alert kind="success" title="Early access: Pro is free for 2 months">
+            Your workspace has the Pro plan free until {new Date(done.promoEndsAt).toLocaleDateString()}. No card is needed, and nothing is charged after that.
+          </Alert>
+        )}
         <Alert kind={done.delivery === "smtp" ? "success" : "info"} title={done.delivery === "smtp" ? "Verification email sent" : "Email delivery is not configured on this server"}>
           {done.message}
         </Alert>
@@ -114,6 +119,7 @@ export function RegisterForm({ defaultPlan }: { defaultPlan?: string }) {
       <h1 className="font-[family-name:var(--font-display)] text-3xl font-bold tracking-tight">Create your account</h1>
       <p className="mt-2 text-sm" style={{ color: "var(--muted)" }}>
         Start with the Free plan. Your private workspace is created automatically.
+        {" The first 100 accounts get Pro free for 2 months."}
         {defaultPlan === "pro" && " You can upgrade to Pro after signing up."}
       </p>
       <form onSubmit={onSubmit} className="mt-7 space-y-4" noValidate>
