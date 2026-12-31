@@ -20,6 +20,7 @@ export function sniffMime(buffer: Buffer): string | null {
     if (brand.startsWith("qt")) return "video/quicktime";
     return "video/mp4";
   }
+  if (hex.startsWith("1a45dfa3")) return "video/webm";
   return null;
 }
 
@@ -89,7 +90,7 @@ export async function storeUploadedMedia(params: {
   const buffer = Buffer.from(await file.arrayBuffer());
   const sniffed = sniffMime(buffer);
   if (!sniffed || !ALLOWED_MEDIA_MIME_TYPES.includes(sniffed)) {
-    throw new HttpError("Unsupported file type. Upload JPG, PNG, WEBP, GIF, MP4 or MOV.", 415, "unsupported_type");
+    throw new HttpError("Unsupported file type. Upload JPG, PNG, WEBP, GIF, MP4, MOV or WEBM.", 415, "unsupported_type");
   }
   const declared = (file.type || "").toLowerCase();
   // If the browser declared a type, it must agree with the real bytes (mov/mp4 share the ISO-BMFF container).

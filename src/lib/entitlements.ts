@@ -46,6 +46,7 @@ export type WorkspaceUsage = {
   socialAccounts: { used: number; limit: number };
   publishes: { used: number; limit: number; periodStart: string; resetAt: string };
   aiGenerations: { used: number; limit: number };
+  videoClips: { used: number; limit: number };
 };
 
 function monthBounds(now = new Date()) {
@@ -61,7 +62,7 @@ export async function getWorkspaceUsage(workspaceId: string): Promise<WorkspaceU
   const plan = await getPlan(planKey);
   const { start, end } = monthBounds();
 
-  const [ownedRow, accountsRow, publishesRow, aiRow] = await Promise.all([
+  const [ownedRow, accountsRow, publishesRow, aiRow, clipsRow] = await Promise.all([
     ws ? get<{ c: number }>(`SELECT COUNT(*) AS c FROM workspaces WHERE owner_id = ?`, [ws.owner_id]) : Promise.resolve(undefined),
     get<{ c: number }>(
       `SELECT COUNT(*) AS c FROM social_accounts WHERE workspace_id = ? AND status IN ('connected','needs_reauth','error')`,
@@ -76,11 +77,16 @@ export async function getWorkspaceUsage(workspaceId: string): Promise<WorkspaceU
       `SELECT COALESCE(SUM(quantity), 0) AS c FROM usage_events WHERE workspace_id = ? AND event_type = 'ai_generate' AND created_at >= ?`,
       [workspaceId, start]
     ),
+    get<{ c: number }>(
+      `SELECT COALESCE(SUM(quantity), 0) AS c FROM usage_events WHERE workspace_id = ? AND event_type = 'video_clip' AND created_at >= ?`,
+      [workspaceId, start]
+    ),
   ]);
   const ownedWorkspaces = ws ? Number(ownedRow?.c ?? 1) : 1;
   const socialAccounts = Number(accountsRow?.c ?? 0);
   const publishes = Number(publishesRow?.c ?? 0);
   const aiGenerations = Number(aiRow?.c ?? 0);
+  const videoClips = Number(clipsRow?.c ?? 0);
 
   return {
     plan,
@@ -89,6 +95,7 @@ export async function getWorkspaceUsage(workspaceId: string): Promise<WorkspaceU
     socialAccounts: { used: socialAccounts, limit: plan.maxSocialAccounts },
     publishes: { used: publishes, limit: plan.maxPublishesPerMonth, periodStart: start, resetAt: end },
     aiGenerations: { used: aiGenerations, limit: plan.aiGenerationsPerMonth },
+    videoClips: { used: videoClips, limit: plan.clipsPerMonth },
   };
 }
 

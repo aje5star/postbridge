@@ -11,6 +11,8 @@ export type PlanLimits = {
   maxUploadMb: number;
   aiAssistant: boolean;
   aiGenerationsPerMonth: number;
+  videoClipper: boolean;
+  clipsPerMonth: number;
   advancedScheduling: boolean;
   advancedAnalytics: boolean;
   prioritySupport: boolean;
@@ -31,6 +33,8 @@ export const DEFAULT_PLANS: Record<"free" | "pro", PlanLimits> = {
     maxUploadMb: 25,
     aiAssistant: false,
     aiGenerationsPerMonth: 0,
+    videoClipper: false,
+    clipsPerMonth: 0,
     advancedScheduling: false,
     advancedAnalytics: false,
     prioritySupport: false,
@@ -39,7 +43,7 @@ export const DEFAULT_PLANS: Record<"free" | "pro", PlanLimits> = {
       "Up to 3 connected social profiles",
       "20 publishing actions per month",
       "Basic post composer",
-      "Image uploads",
+      "Image and short video uploads",
       "Draft management",
       "Basic scheduling",
       "Publishing history",
@@ -58,6 +62,8 @@ export const DEFAULT_PLANS: Record<"free" | "pro", PlanLimits> = {
     maxUploadMb: 200,
     aiAssistant: true,
     aiGenerationsPerMonth: 100,
+    videoClipper: true,
+    clipsPerMonth: 50,
     advancedScheduling: true,
     advancedAnalytics: true,
     prioritySupport: true,
@@ -67,6 +73,8 @@ export const DEFAULT_PLANS: Record<"free" | "pro", PlanLimits> = {
       "Advanced scheduling (queue slots, best-time hints)",
       "More workspaces (up to 5)",
       "AI-assisted content",
+      "Video clipper: cut long videos into short reels",
+      "Auto-captured highlights for reels",
       "Advanced analytics",
       "Priority support",
       "Larger uploads up to 200 MB",

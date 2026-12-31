@@ -16,6 +16,8 @@ const ROWS: { label: string; value: (p: PlanLimits) => string | boolean }[] = [
   { label: "Publishing history", value: () => true },
   { label: "Advanced scheduling (best-hour hints)", value: (p) => p.advancedScheduling },
   { label: "AI-assisted content", value: (p) => (p.aiAssistant ? `Yes · ${p.aiGenerationsPerMonth} drafts / month` : false) },
+  { label: "Video clipper (long video to short reels)", value: (p) => p.videoClipper },
+  { label: "Auto-captured highlight clips", value: (p) => (p.videoClipper ? `Yes · ${p.clipsPerMonth} clips / month` : false) },
   { label: "Advanced analytics (30 days)", value: (p) => p.advancedAnalytics },
   { label: "Priority support", value: (p) => p.prioritySupport },
 ];

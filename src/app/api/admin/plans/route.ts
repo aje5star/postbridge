@@ -18,6 +18,8 @@ const planSchema = z.object({
   maxUploadMb: z.number().int().min(1).max(500),
   aiAssistant: z.boolean(),
   aiGenerationsPerMonth: z.number().int().min(0).max(1000000),
+  videoClipper: z.boolean().optional(),
+  clipsPerMonth: z.number().int().min(0).max(1000000).optional(),
   advancedScheduling: z.boolean(),
   advancedAnalytics: z.boolean(),
   prioritySupport: z.boolean(),

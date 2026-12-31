@@ -104,6 +104,11 @@ function ComposerInner() {
         } else {
           const draftParam = params.get("draft");
           if (draftParam) setBaseCaption(draftParam.slice(0, 5000));
+          const mediaParam = params.get("media");
+          if (mediaParam) {
+            const item = (mediaData.media ?? []).find((m: any) => m.id === mediaParam);
+            if (item) setAttached([{ id: item.id, fileName: item.fileName, mimeType: item.mimeType, kind: item.kind, sizeBytes: item.sizeBytes, url: item.url }]);
+          }
         }
       } catch (e: any) {
         if (!cancelled) setLoadError(e?.message ?? "Could not load the composer.");
@@ -185,8 +190,8 @@ function ComposerInner() {
     for (const file of list) {
       if (!HARD_TYPES.includes(file.type || "")) {
         const ext = file.name.split(".").pop()?.toLowerCase();
-        if (!["jpg", "jpeg", "png", "webp", "gif", "mp4", "mov"].includes(ext ?? "")) {
-          setUploadError(`${file.name}: only JPG, PNG, WEBP, GIF, MP4 and MOV are allowed.`);
+        if (!["jpg", "jpeg", "png", "webp", "gif", "mp4", "mov", "webm"].includes(ext ?? "")) {
+          setUploadError(`${file.name}: only JPG, PNG, WEBP, GIF, MP4, MOV and WEBM are allowed.`);
           continue;
         }
       }
@@ -499,7 +504,7 @@ function ComposerInner() {
                 <button type="button" className="btn btn-primary btn-sm" onClick={() => fileInput.current?.click()} disabled={uploading || editDisabled}>
                   {uploading ? <Spinner /> : <Upload size={14} />} {uploading ? "Uploading…" : "Upload"}
                 </button>
-                <input ref={fileInput} type="file" className="hidden" accept=".jpg,.jpeg,.png,.webp,.gif,.mp4,.mov,image/jpeg,image/png,image/webp,image/gif,video/mp4,video/quicktime" multiple onChange={(e) => e.target.files && uploadFiles(e.target.files)} />
+                <input ref={fileInput} type="file" className="hidden" accept=".jpg,.jpeg,.png,.webp,.gif,.mp4,.mov,.webm,image/jpeg,image/png,image/webp,image/gif,video/mp4,video/quicktime,video/webm" multiple onChange={(e) => e.target.files && uploadFiles(e.target.files)} />
               </div>
             </div>
 

@@ -380,9 +380,11 @@ function PlanForm({ plan, onSaved }: { plan: PlanLimits; onSaved: (plans: any, m
         <div><label className="label" htmlFor={`${plan.key}-mp`}>Media files per post</label><input id={`${plan.key}-mp`} className="input" type="number" min={0} value={form.maxMediaPerPost} onChange={num("maxMediaPerPost")} /></div>
         <div><label className="label" htmlFor={`${plan.key}-mb`}>Max upload size (MB)</label><input id={`${plan.key}-mb`} className="input" type="number" min={1} value={form.maxUploadMb} onChange={num("maxUploadMb")} /></div>
         <div><label className="label" htmlFor={`${plan.key}-ai`}>AI generations / month</label><input id={`${plan.key}-ai`} className="input" type="number" min={0} value={form.aiGenerationsPerMonth} onChange={num("aiGenerationsPerMonth")} /></div>
+        <div><label className="label" htmlFor={`${plan.key}-clips`}>Video clips / month</label><input id={`${plan.key}-clips`} className="input" type="number" min={0} value={form.clipsPerMonth ?? 0} onChange={num("clipsPerMonth")} /></div>
       </div>
       <div className="flex flex-wrap gap-x-5 gap-y-2 text-sm">
         <label className="flex items-center gap-2"><input type="checkbox" className="accent-[color:var(--primary)]" checked={form.aiAssistant} onChange={bool("aiAssistant")} /> AI assistant</label>
+        <label className="flex items-center gap-2"><input type="checkbox" className="accent-[color:var(--primary)]" checked={form.videoClipper ?? false} onChange={bool("videoClipper")} /> Video clipper</label>
         <label className="flex items-center gap-2"><input type="checkbox" className="accent-[color:var(--primary)]" checked={form.advancedScheduling} onChange={bool("advancedScheduling")} /> Advanced scheduling</label>
         <label className="flex items-center gap-2"><input type="checkbox" className="accent-[color:var(--primary)]" checked={form.advancedAnalytics} onChange={bool("advancedAnalytics")} /> Advanced analytics</label>
         <label className="flex items-center gap-2"><input type="checkbox" className="accent-[color:var(--primary)]" checked={form.prioritySupport} onChange={bool("prioritySupport")} /> Priority support</label>

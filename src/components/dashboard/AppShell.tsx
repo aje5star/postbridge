@@ -5,7 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   LayoutDashboard, PenSquare, Link2, CalendarDays, FileText, Clock, Send, BarChart3, Sparkles, CreditCard, Settings, LifeBuoy,
-  ShieldCheck, Bell, Menu, X, LogOut, Sun, Moon, ChevronDown, Plus, Check, Megaphone,
+  ShieldCheck, Bell, Menu, X, LogOut, Sun, Moon, ChevronDown, Plus, Check, Megaphone, Scissors,
 } from "lucide-react";
 import { Logo } from "@/components/Logo";
 import { ProgressBar, Spinner } from "@/components/ui";
@@ -24,9 +24,10 @@ export type ShellUsage = {
   resetAt: string;
 };
 
-const NAV = [
+const NAV: { href: string; label: string; icon: typeof LayoutDashboard; exact?: boolean; badge?: string }[] = [
   { href: "/dashboard", label: "Overview", icon: LayoutDashboard, exact: true },
   { href: "/dashboard/create", label: "Create Post", icon: PenSquare },
+  { href: "/dashboard/clipper", label: "Clipper", icon: Scissors, badge: "Pro" },
   { href: "/dashboard/accounts", label: "Social Accounts", icon: Link2 },
   { href: "/dashboard/calendar", label: "Content Calendar", icon: CalendarDays },
   { href: "/dashboard/drafts", label: "Drafts", icon: FileText },
@@ -205,7 +206,8 @@ export function AppShell({
               }}
             >
               <item.icon size={17} style={{ color: active || isCreate ? "var(--primary)" : undefined }} />
-              {item.label}
+              <span className="flex-1">{item.label}</span>
+              {item.badge && usage.planKey !== "pro" && <span className="badge badge-violet !py-0 !px-1.5 !text-[10px]">{item.badge}</span>}
             </Link>
           );
         })}

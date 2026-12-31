@@ -347,6 +347,7 @@ export const ALLOWED_MEDIA_MIME_TYPES = [
   "image/gif",
   "video/mp4",
   "video/quicktime",
+  "video/webm",
 ];
 
 export const EXTENSION_TO_MIME: Record<string, string> = {
@@ -357,6 +358,7 @@ export const EXTENSION_TO_MIME: Record<string, string> = {
   gif: "image/gif",
   mp4: "video/mp4",
   mov: "video/quicktime",
+  webm: "video/webm",
 };
 
 export const MIME_TO_EXTENSION: Record<string, string> = {
@@ -366,4 +368,5 @@ export const MIME_TO_EXTENSION: Record<string, string> = {
   "image/gif": "gif",
   "video/mp4": "mp4",
   "video/quicktime": "mov",
+  "video/webm": "webm",
 };
